@@ -849,7 +849,7 @@ jobs:
                 break
               fi
             fi
-            sleep 1
+            sleep 0.4
           done
 
           # Also re-apply wallpaper inside live XFCE session D-Bus just in case
@@ -868,7 +868,7 @@ jobs:
           disown 2>/dev/null || true
           LOCAL_BRIDGE_OK=0
           for bridge_try in 1 2 3 4; do
-            sleep 1
+            [ "$bridge_try" -eq 1 ] && sleep 0.3 || sleep 0.8
             if python3 - << 'PYTEST'
           import os, socket, struct, sys
 
@@ -1084,7 +1084,7 @@ jobs:
             local proto="$1"
             rm -f /tmp/tunnel.log
             stop_pid_file /tmp/syed-cf.pid
-            sleep 1
+            sleep 0.2
             setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto" < /dev/null > /tmp/tunnel.log 2>&1 &
             local cf_pid=$!
             echo "$cf_pid" > /tmp/syed-cf.pid
@@ -1092,7 +1092,7 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 26); do
+            for i in $(seq 1 36); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
@@ -1104,7 +1104,7 @@ jobs:
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
                 for probe_try in 1 2 3 4 5 6; do
-                  sleep 1
+                  [ "$probe_try" -eq 1 ] && sleep 0.4 || sleep 0.8
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
                     TUNNEL_READY=1
@@ -1116,7 +1116,7 @@ jobs:
                 echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
                 break
               fi
-              sleep 0.6
+              sleep 0.3
             done
 
             stop_pid_file /tmp/syed-cf.pid
