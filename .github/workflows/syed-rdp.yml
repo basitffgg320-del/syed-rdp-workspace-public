@@ -1,0 +1,1287 @@
+name: SYED RDP Live Desktop
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-desktop:
+    name: Cloud Desktop (Loop ${{ matrix.loop }}/2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        loop: [1, 2]
+
+    steps:
+      - name: Checkout Workspace Assets
+        uses: actions/checkout@v4
+
+      - name: Install HD Desktop & Live Stream Stack
+        run: |
+          # Download cloudflared in parallel fast so boot finishes in ~2 minutes
+          ( (curl -fsSL --connect-timeout 8 --max-time 25 --retry 2 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared) || rm -f /tmp/cloudflared ) &
+          CF_DL_PID=$!
+
+          # Skip slow third-party repos (Microsoft/Azure/Yarn/Mono/etc.) so apt-get update finishes in ~2s
+          sudo mkdir -p /tmp/apt-sources-disabled
+          for f in /etc/apt/sources.list.d/*; do
+            [ -e "$f" ] || continue
+            case "$(basename "$f")" in
+              ubuntu.sources|ubuntu.sources.*) ;;
+              *) sudo mv "$f" /tmp/apt-sources-disabled/ 2>/dev/null || true ;;
+            esac
+          done
+
+          # Disable slow man-db & needrestart triggers during container boot
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections 2>/dev/null || true
+          APT_OPTS="-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+          PKGS="xfce4 xfce4-settings xfce4-terminal thunar dbus-x11 shared-mime-info libgdk-pixbuf2.0-bin librsvg2-common xfonts-base x11-xserver-utils tigervnc-standalone-server tigervnc-tools feh wmctrl pulseaudio pulseaudio-utils fonts-liberation fonts-dejavu-core adwaita-icon-theme gnome-themes-extra"
+
+          install_stack() {
+            timeout 35 sudo apt-get $APT_OPTS update -qq && \
+              timeout 120 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
+          }
+
+          if ! install_stack; then
+            echo "Primary Ubuntu mirror stalled — switching to archive.ubuntu.com failover..."
+            sudo killall -9 apt-get dpkg 2>/dev/null || true
+            sudo rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock 2>/dev/null || true
+            sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
+            sudo sed -i 's|http://azure\.archive\.ubuntu\.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true
+            sudo apt-get $APT_OPTS update -qq || true
+            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
+          fi
+
+          wait "$CF_DL_PID" || true
+          if [ ! -x /tmp/cloudflared ]; then
+            echo "Retrying cloudflared download..."
+            curl -fsSL --connect-timeout 10 --max-time 35 --retry 3 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+          fi
+
+      - name: Configure Modern HD Desktop & Live Tunnel
+        id: desktop
+        env:
+          LOOP_INDEX: ${{ matrix.loop }}
+        run: |
+          VNC_SECRET=$(python3 -c 'import secrets, string; chars = string.ascii_letters + string.digits; print("".join(secrets.choice(chars) for _ in range(8)))')
+          echo "::add-mask::$VNC_SECRET"
+
+          XFCONF_DIR="$HOME/.config/xfce4/xfconf/xfce-perchannel-xml"
+          mkdir -p "$HOME/.vnc" "$HOME/Desktop" "$XFCONF_DIR"
+          printf "%s\n" "$VNC_SECRET" | vncpasswd -f > "$HOME/.vnc/passwd"
+          chmod 600 "$HOME/.vnc/passwd"
+
+          # Copy user's attached Windows 11 emerald ribbon wallpaper instantly (or build a zero-dep emerald fallback PNG)
+          WALL_SRC="$GITHUB_WORKSPACE/wallpaper.png"
+          WALL_DEST="$HOME/.vnc/wallpaper.png"
+          SYS_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
+
+          if [ -f "$WALL_SRC" ]; then
+            cp "$WALL_SRC" "$WALL_DEST"
+          else
+            python3 - "$WALL_DEST" << 'PYWALL'
+          import struct, sys, zlib
+          w, h = 640, 360
+          rows = []
+          for y in range(h):
+              t = 1.0 - (y / float(h - 1))
+              r = int(5 + 14 * t)
+              g = int(28 + 62 * t)
+              b = int(32 + 52 * t)
+              rows.append(b"\x00" + bytes((r, g, b)) * w)
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+          ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+          with open(sys.argv[1], "wb") as f:
+              f.write(png)
+          PYWALL
+          fi
+
+          # Install wallpaper system-wide and replace XFCE stock backdrops so XFCE can NEVER show black or stock default
+          sudo mkdir -p /usr/share/backgrounds/xfce
+          sudo cp "$WALL_DEST" "$SYS_WALL"
+          sudo chmod 644 "$SYS_WALL"
+          for stock in /usr/share/backgrounds/xfce/*; do
+            if [ -f "$stock" ] && [ "$stock" != "$SYS_WALL" ]; then
+              sudo cp "$WALL_DEST" "$stock" 2>/dev/null || true
+            fi
+          done
+
+          THEME_NAME="Adwaita-dark"
+          if [ -d "/usr/share/themes/Arc-Dark" ]; then
+            THEME_NAME="Arc-Dark"
+          fi
+          ICON_THEME="Adwaita"
+          if [ -d "/usr/share/icons/Papirus-Dark" ]; then
+            ICON_THEME="Papirus-Dark"
+          fi
+
+          # Modern dark GTK & crisp font settings
+          cat << EOF > "$XFCONF_DIR/xsettings.xml"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xsettings" version="1.0">
+            <property name="Net" type="empty">
+              <property name="ThemeName" type="string" value="$THEME_NAME"/>
+              <property name="IconThemeName" type="string" value="$ICON_THEME"/>
+            </property>
+            <property name="Gtk" type="empty">
+              <property name="FontName" type="string" value="Liberation Sans 10"/>
+              <property name="CursorThemeSize" type="int" value="24"/>
+            </property>
+            <property name="Xft" type="empty">
+              <property name="DPI" type="int" value="96"/>
+              <property name="Antialias" type="int" value="1"/>
+              <property name="Hinting" type="int" value="1"/>
+              <property name="HintStyle" type="string" value="hintslight"/>
+              <property name="RGBA" type="string" value="rgb"/>
+            </property>
+          </channel>
+          EOF
+
+          # Enforce authentic sleek dark GTK3 theme & dark bottom taskbar CSS across all desktop sessions
+          mkdir -p "$HOME/.config/gtk-3.0"
+          cat << EOF > "$HOME/.config/gtk-3.0/settings.ini"
+          [Settings]
+          gtk-theme-name=$THEME_NAME
+          gtk-icon-theme-name=$ICON_THEME
+          gtk-application-prefer-dark-theme=1
+          gtk-font-name=Liberation Sans 10
+          EOF
+
+          cat << 'EOF' > "$HOME/.config/gtk-3.0/gtk.css"
+          .xfce4-panel, .xfce4-panel.background {
+            background-color: #0d131f;
+            color: #f1f5f9;
+            border-top: 1px solid #1e293b;
+          }
+          .xfce4-panel button, .xfce4-panel label {
+            color: #f1f5f9;
+          }
+          .xfce4-panel button:hover {
+            background-color: #1e293b;
+          }
+          EOF
+
+          # Modern dark flat window manager theme (compositing disabled so 60 FPS video never lags)
+          cat << EOF > "$XFCONF_DIR/xfwm4.xml"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfwm4" version="1.0">
+            <property name="general" type="empty">
+              <property name="theme" type="string" value="$THEME_NAME"/>
+              <property name="title_font" type="string" value="Liberation Sans Bold 10"/>
+              <property name="use_compositing" type="bool" value="false"/>
+              <property name="box_move" type="bool" value="false"/>
+              <property name="box_resize" type="bool" value="false"/>
+            </property>
+          </channel>
+          EOF
+
+          # Pre-configure user's emerald wallpaper across all TigerVNC virtual monitor names
+          cat << EOF > "$XFCONF_DIR/xfce4-desktop.xml"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-desktop" version="1.0">
+            <property name="backdrop" type="empty">
+              <property name="single-workspace-mode" type="bool" value="true"/>
+              <property name="single-workspace-number" type="int" value="0"/>
+              <property name="screen0" type="empty">
+                <property name="monitorVNC-0" type="empty">
+                  <property name="workspace0" type="empty">
+                    <property name="color-style" type="int" value="0"/>
+                    <property name="rgba1" type="array">
+                      <value type="double" value="0.0196"/>
+                      <value type="double" value="0.1216"/>
+                      <value type="double" value="0.1059"/>
+                      <value type="double" value="1.0000"/>
+                    </property>
+                    <property name="image-style" type="int" value="5"/>
+                    <property name="image-show" type="bool" value="true"/>
+                    <property name="backdrop-cycle-enable" type="bool" value="false"/>
+                    <property name="last-image" type="string" value="$SYS_WALL"/>
+                    <property name="image-path" type="string" value="$SYS_WALL"/>
+                  </property>
+                </property>
+                <property name="monitor0" type="empty">
+                  <property name="workspace0" type="empty">
+                    <property name="color-style" type="int" value="0"/>
+                    <property name="rgba1" type="array">
+                      <value type="double" value="0.0196"/>
+                      <value type="double" value="0.1216"/>
+                      <value type="double" value="0.1059"/>
+                      <value type="double" value="1.0000"/>
+                    </property>
+                    <property name="image-style" type="int" value="5"/>
+                    <property name="image-show" type="bool" value="true"/>
+                    <property name="backdrop-cycle-enable" type="bool" value="false"/>
+                    <property name="last-image" type="string" value="$SYS_WALL"/>
+                    <property name="image-path" type="string" value="$SYS_WALL"/>
+                  </property>
+                </property>
+                <property name="monitorscreen" type="empty">
+                  <property name="workspace0" type="empty">
+                    <property name="color-style" type="int" value="0"/>
+                    <property name="rgba1" type="array">
+                      <value type="double" value="0.0196"/>
+                      <value type="double" value="0.1216"/>
+                      <value type="double" value="0.1059"/>
+                      <value type="double" value="1.0000"/>
+                    </property>
+                    <property name="image-style" type="int" value="5"/>
+                    <property name="image-show" type="bool" value="true"/>
+                    <property name="backdrop-cycle-enable" type="bool" value="false"/>
+                    <property name="last-image" type="string" value="$SYS_WALL"/>
+                    <property name="image-path" type="string" value="$SYS_WALL"/>
+                  </property>
+                </property>
+                <property name="monitordefault" type="empty">
+                  <property name="workspace0" type="empty">
+                    <property name="color-style" type="int" value="0"/>
+                    <property name="rgba1" type="array">
+                      <value type="double" value="0.0196"/>
+                      <value type="double" value="0.1216"/>
+                      <value type="double" value="0.1059"/>
+                      <value type="double" value="1.0000"/>
+                    </property>
+                    <property name="image-style" type="int" value="5"/>
+                    <property name="image-show" type="bool" value="true"/>
+                    <property name="backdrop-cycle-enable" type="bool" value="false"/>
+                    <property name="last-image" type="string" value="$SYS_WALL"/>
+                    <property name="image-path" type="string" value="$SYS_WALL"/>
+                  </property>
+                </property>
+              </property>
+            </property>
+            <property name="desktop-icons" type="empty">
+              <property name="icon-size" type="uint" value="44"/>
+              <property name="file-icons" type="empty">
+                <property name="show-home" type="bool" value="false"/>
+                <property name="show-filesystem" type="bool" value="false"/>
+                <property name="show-trash" type="bool" value="false"/>
+                <property name="show-removable" type="bool" value="false"/>
+              </property>
+            </property>
+          </channel>
+          EOF
+
+          # Single sleek bottom Windows-style dark taskbar (p=8;y=9999 clamps natively to bottom pixel at EVERY height!)
+          cat << 'EOF' > "$XFCONF_DIR/xfce4-panel.xml"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-panel" version="1.0">
+            <property name="configver" type="int" value="2"/>
+            <property name="panels" type="array">
+              <value type="int" value="1"/>
+              <property name="dark-mode" type="bool" value="true"/>
+              <property name="panel-1" type="empty">
+                <property name="position" type="string" value="p=8;x=0;y=9999"/>
+                <property name="length" type="uint" value="100"/>
+                <property name="position-locked" type="bool" value="true"/>
+                <property name="size" type="uint" value="38"/>
+                <property name="icon-size" type="uint" value="22"/>
+                <property name="plugin-ids" type="array">
+                  <value type="int" value="1"/>
+                  <value type="int" value="2"/>
+                  <value type="int" value="3"/>
+                  <value type="int" value="4"/>
+                  <value type="int" value="5"/>
+                </property>
+              </property>
+            </property>
+            <property name="plugins" type="empty">
+              <property name="plugin-1" type="string" value="applicationsmenu">
+                <property name="button-title" type="string" value="Start"/>
+                <property name="show-button-title" type="bool" value="true"/>
+              </property>
+              <property name="plugin-2" type="string" value="tasklist">
+                <property name="flat-buttons" type="bool" value="true"/>
+                <property name="show-labels" type="bool" value="true"/>
+                <property name="show-handle" type="bool" value="false"/>
+              </property>
+              <property name="plugin-3" type="string" value="separator">
+                <property name="expand" type="bool" value="true"/>
+                <property name="style" type="uint" value="0"/>
+              </property>
+              <property name="plugin-4" type="string" value="systray"/>
+              <property name="plugin-5" type="string" value="clock">
+                <property name="digital-format" type="string" value="%I:%M %p"/>
+              </property>
+            </property>
+          </channel>
+          EOF
+
+          # Autostart helper inside XFCE's live D-Bus session so wallpaper & trusted icons apply 100% reliably
+          mkdir -p "$HOME/.config/autostart"
+          cat << 'EOF' > "$HOME/.vnc/apply-wallpaper.sh"
+          #!/bin/bash
+          export DISPLAY="${DISPLAY:-:1}"
+          LOCK_PID_FILE="/tmp/syed-wallpaper.pid"
+          if [ -f "$LOCK_PID_FILE" ]; then
+            OLD_PID=$(cat "$LOCK_PID_FILE" 2>/dev/null || true)
+            if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+              exit 0
+            fi
+          fi
+          echo $$ > "$LOCK_PID_FILE"
+          WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
+          [ -f "$WALL" ] || WALL="$HOME/.vnc/wallpaper.png"
+
+          ensure_dbus() {
+            if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+              local xpid d
+              xpid=$(pgrep -n xfce4-session 2>/dev/null || pgrep -n xfdesktop 2>/dev/null || true)
+              if [ -n "$xpid" ] && [ -r "/proc/$xpid/environ" ]; then
+                d=$(tr '\0' '\n' < "/proc/$xpid/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=' | head -n 1 || true)
+                [ -n "$d" ] && export "$d"
+              fi
+            fi
+          }
+
+          apply_once() {
+            ensure_dbus
+            xsetroot -solid "#062A26" 2>/dev/null || true
+            feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
+
+            xfconf-query -c xfce4-desktop -p /backdrop/single-workspace-mode -n -t bool -s true 2>/dev/null || true
+            xfconf-query -c xfce4-desktop -p /backdrop/single-workspace-number -n -t int -s 0 2>/dev/null || true
+
+            XRANDR_MONS=$(xrandr --display "$DISPLAY" 2>/dev/null | awk '/ connected/{print $1}')
+            ALL_MONS=$(printf "%s\nVNC-0\n0\nscreen\ndefault\nVNC-1\n" "$XRANDR_MONS" | sort -u)
+
+            for m in $ALL_MONS; do
+              [ -n "$m" ] || continue
+              BASE="/backdrop/screen0/monitor${m}/workspace0"
+              xfconf-query -c xfce4-desktop -p "${BASE}/color-style" -n -t int -s 0 2>/dev/null || true
+              xfconf-query -c xfce4-desktop -p "${BASE}/image-style" -n -t int -s 5 2>/dev/null || true
+              xfconf-query -c xfce4-desktop -p "${BASE}/image-show" -n -t bool -s true 2>/dev/null || true
+              xfconf-query -c xfce4-desktop -p "${BASE}/backdrop-cycle-enable" -n -t bool -s false 2>/dev/null || true
+              xfconf-query -c xfce4-desktop -p "${BASE}/last-image" -n -t string -s "$WALL" 2>/dev/null || true
+              xfconf-query -c xfce4-desktop -p "${BASE}/image-path" -n -t string -s "$WALL" 2>/dev/null || true
+            done
+
+            for prop in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E "last-image|image-path" || true); do
+              xfconf-query -c xfce4-desktop -p "$prop" -s "$WALL" 2>/dev/null || true
+            done
+            for prop in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep "image-style" || true); do
+              xfconf-query -c xfce4-desktop -p "$prop" -s 5 2>/dev/null || true
+            done
+
+            xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null || true
+            xfdesktop --reload 2>/dev/null || true
+            gio set "$HOME/Desktop/Google Chrome.desktop" metadata::trusted true 2>/dev/null || true
+            gio set "$HOME/Desktop/Files.desktop" metadata::trusted true 2>/dev/null || true
+            gio set "$HOME/Desktop/Terminal.desktop" metadata::trusted true 2>/dev/null || true
+          }
+
+          # Run initial wallpaper/icon trust setup immediately + gentle background retries while watching resolution changes
+          apply_once
+          (
+            for delay in 2 5 10; do
+              sleep "$delay"
+              apply_once
+            done
+          ) >/dev/null 2>&1 &
+
+          # Auto-fit wallpaper, bottom taskbar & open app windows INSTANTLY whenever screen resolution changes.
+          # Runs in the main process so LOCK_PID_FILE guarantees exactly one live watcher per session.
+          get_screen_res() {
+            xrandr --display "$DISPLAY" 2>/dev/null | awk '/current /{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1) "x" $(i+3); exit}}'
+          }
+          snap_desktop_to_res() {
+            local scr_w="$1"
+            local scr_h="$2"
+            ensure_dbus
+            xsetroot -solid "#062A26" 2>/dev/null || true
+            feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
+            xfdesktop --reload 2>/dev/null || true
+            if [ -n "$scr_h" ] && [ "$scr_h" -gt 200 ] 2>/dev/null && pgrep -x xfce4-panel >/dev/null 2>&1; then
+              xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s false 2>/dev/null || true
+              # Always write exact scr_h so xfconf emits a fresh property-changed event every height change
+              xfconf-query -c xfce4-panel -p /panels/panel-1/position -n -t string -s "p=8;x=0;y=${scr_h}" 2>/dev/null || true
+              xfconf-query -c xfce4-panel -p /panels/panel-1/length -n -t uint -s 100 2>/dev/null || true
+              xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s true 2>/dev/null || true
+              if command -v wmctrl >/dev/null 2>&1 && [ -n "$scr_w" ]; then
+                PANEL_WID=$(wmctrl -lG 2>/dev/null | awk '$2 == "-1" && $0 ~ /xfce4-panel/ {print $1; exit}')
+                if [ -n "$PANEL_WID" ]; then
+                  PANEL_Y=$((scr_h - 38))
+                  [ "$PANEL_Y" -lt 0 ] && PANEL_Y=0
+                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},38" 2>/dev/null || true
+                fi
+              fi
+            fi
+          }
+          LAST_RES=$(get_screen_res)
+          TICK=0
+          while true; do
+            CUR_RES=$(get_screen_res)
+            if [ -n "$CUR_RES" ]; then
+              if [ -z "$LAST_RES" ]; then
+                LAST_RES="$CUR_RES"
+              elif [ "$CUR_RES" != "$LAST_RES" ]; then
+                LAST_RES="$CUR_RES"
+                SCR_W=$(printf "%s" "$CUR_RES" | cut -dx -f1)
+                SCR_H=$(printf "%s" "$CUR_RES" | cut -dx -f2)
+                snap_desktop_to_res "$SCR_W" "$SCR_H"
+                # Follow-up repaints after RandR settles so wallpaper & bottom taskbar fill 100% height immediately
+                (
+                  sleep 0.25
+                  snap_desktop_to_res "$SCR_W" "$SCR_H"
+                  sleep 0.45
+                  snap_desktop_to_res "$SCR_W" "$SCR_H"
+                ) >/dev/null 2>&1 &
+              fi
+              TICK=$((TICK + 1))
+              if [ $((TICK % 6)) -eq 0 ]; then
+                SCR_W=$(printf "%s" "$CUR_RES" | cut -dx -f1)
+                if command -v wmctrl >/dev/null 2>&1 && [ -n "$SCR_W" ] && [ "$SCR_W" -gt 300 ] 2>/dev/null; then
+                  wmctrl -lG 2>/dev/null | while read -r wid desk wx wy ww wh host title; do
+                    if [ "$desk" != "-1" ] && [ -n "$ww" ] && [ -n "$wx" ]; then
+                      RIGHT_EDGE=$((wx + ww))
+                      if [ "$ww" -gt "$SCR_W" ] || [ "$RIGHT_EDGE" -gt "$((SCR_W + 4))" ]; then
+                        wmctrl -i -r "$wid" -b remove,maximized_vert,maximized_horz 2>/dev/null || true
+                        wmctrl -i -r "$wid" -e "0,0,0,$SCR_W,-1" 2>/dev/null || true
+                        wmctrl -i -r "$wid" -b add,maximized_vert,maximized_horz 2>/dev/null || true
+                      fi
+                    fi
+                  done
+                fi
+              fi
+            fi
+            sleep 0.15
+          done
+          EOF
+          chmod +x "$HOME/.vnc/apply-wallpaper.sh"
+
+          cat << EOF > "$HOME/.config/autostart/syed-wallpaper.desktop"
+          [Desktop Entry]
+          Type=Application
+          Name=SYED Wallpaper
+          Exec=$HOME/.vnc/apply-wallpaper.sh
+          Hidden=false
+          NoDisplay=true
+          X-GNOME-Autostart-enabled=true
+          EOF
+
+          # Configure global PulseAudio client socket so Chrome & all desktop apps output full-volume live audio
+          mkdir -p "$HOME/.config/pulse"
+          cat << 'EOF' > "$HOME/.config/pulse/client.conf"
+          default-server = unix:/tmp/pulse-syed.sock
+          autospawn = no
+          EOF
+
+          # Disable screensaver and display sleep, export PulseAudio server, and launch XFCE
+          cat << 'EOF' > "$HOME/.vnc/xstartup"
+          #!/bin/bash
+          unset SESSION_MANAGER
+          unset DBUS_SESSION_BUS_ADDRESS
+          export DISPLAY="${DISPLAY:-:1}"
+          export XKL_XMODMAP_DISABLE=1
+          export DESKTOP_SESSION=xfce
+          export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export PULSE_SERVER="unix:/tmp/pulse-syed.sock"
+          xsetroot -solid "#062A26" 2>/dev/null || true
+          feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/syed-wallpaper.png 2>/dev/null || true
+          xset s off -dpms 2>/dev/null || true
+          if command -v dbus-run-session >/dev/null 2>&1; then
+            exec dbus-run-session -- startxfce4
+          fi
+          eval $(dbus-launch --sh-syntax)
+          export DBUS_SESSION_BUS_ADDRESS
+          exec startxfce4
+          EOF
+          chmod +x "$HOME/.vnc/xstartup"
+
+          # Create clean clickable Desktop shortcuts (Chrome maximized, full-volume audio enabled, 4-core multi-threaded rasterization)
+          cat << 'EOF' > "$HOME/Desktop/Google Chrome.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Google Chrome
+          Comment=Browse the Web
+          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
+          Icon=google-chrome
+          Terminal=false
+          Categories=Network;WebBrowser;
+          EOF
+
+          cat << 'EOF' > "$HOME/Desktop/Files.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Files
+          Exec=thunar
+          Icon=system-file-manager
+          Terminal=false
+          Categories=System;FileManager;
+          EOF
+
+          cat << 'EOF' > "$HOME/Desktop/Terminal.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Terminal
+          Exec=xfce4-terminal
+          Icon=utilities-terminal
+          Terminal=false
+          Categories=System;TerminalEmulator;
+          EOF
+
+          chmod +x "$HOME/Desktop/"*.desktop
+
+          # Start virtual PulseAudio sound card at 100% full volume (unmuted) BEFORE starting desktop & Chrome
+          export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export PULSE_SERVER="unix:/tmp/pulse-syed.sock"
+          rm -f /tmp/pulse-syed.sock
+          pulseaudio --kill 2>/dev/null || true
+          pulseaudio -n --daemonize=yes --exit-idle-time=-1 --disallow-exit --use-pid-file=no \
+            --load="module-native-protocol-unix socket=/tmp/pulse-syed.sock auth-anonymous=1" \
+            --load="module-null-sink sink_name=syed_audio sink_properties=device.description=SYED_Audio" \
+            --load="module-rescue-streams" \
+            --load="module-always-sink" >/tmp/pulseaudio.log 2>&1 || true
+          sleep 1
+          pactl -s unix:/tmp/pulse-syed.sock set-default-sink syed_audio 2>/dev/null || true
+          pactl -s unix:/tmp/pulse-syed.sock set-sink-mute syed_audio 0 2>/dev/null || true
+          pactl -s unix:/tmp/pulse-syed.sock set-sink-volume syed_audio 100% 2>/dev/null || true
+          pactl -s unix:/tmp/pulse-syed.sock set-source-mute syed_audio.monitor 0 2>/dev/null || true
+          pactl -s unix:/tmp/pulse-syed.sock set-source-volume syed_audio.monitor 100% 2>/dev/null || true
+
+          # Unified pure Python 3.12 asyncio RFC-6455 WebSocket bridge on 127.0.0.1:6080
+          # Routes / -> TigerVNC 127.0.0.1:5901 (zero-fork TCP_NODELAY) and /audio -> live stereo PulseAudio PCM
+          # Replaces Ubuntu 24.04 python3-websockify 0.10.0 + nginx so Python 3.12 1006 drops NEVER happen!
+          cat << 'PYBRIDGE' > "$HOME/.vnc/syed-ws-bridge.py"
+          #!/usr/bin/env python3
+          import asyncio, base64, hashlib, os, socket, struct
+
+          HOST = "127.0.0.1"
+          PORT = 6080
+          VNC_HOST = "127.0.0.1"
+          VNC_PORT = 5901
+          WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+          AUDIO_CHUNK_BYTES = 1920  # 20ms @ 24000Hz stereo 16-bit LE
+          audio_clients = set()
+          vnc_writers = set()
+
+          def make_ws_frame(opcode: int, payload: bytes) -> bytes:
+              n = len(payload)
+              b0 = 0x80 | (opcode & 0x0F)
+              if n < 126:
+                  return bytes([b0, n]) + payload
+              if n < 65536:
+                  return struct.pack("!BBH", b0, 126, n) + payload
+              return struct.pack("!BBQ", b0, 127, n) + payload
+
+          def unmask_bytes(data: bytes, mask: bytes) -> bytes:
+              n = len(data)
+              if n == 0:
+                  return b""
+              m0, m1, m2, m3 = mask[0], mask[1], mask[2], mask[3]
+              out = bytearray(data)
+              for i in range(0, n, 4):
+                  out[i] ^= m0
+              for i in range(1, n, 4):
+                  out[i] ^= m1
+              for i in range(2, n, 4):
+                  out[i] ^= m2
+              for i in range(3, n, 4):
+                  out[i] ^= m3
+              return bytes(out)
+
+          def set_tcp_nodelay(writer: asyncio.StreamWriter):
+              try:
+                  sock = writer.get_extra_info("socket")
+                  if sock is not None:
+                      sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                      sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+              except Exception:
+                  pass
+
+          async def read_ws_frame(reader: asyncio.StreamReader):
+              hdr = await reader.readexactly(2)
+              b1, b2 = hdr[0], hdr[1]
+              opcode = b1 & 0x0F
+              masked = (b2 & 0x80) != 0
+              length = b2 & 0x7F
+              if length == 126:
+                  length = struct.unpack("!H", await reader.readexactly(2))[0]
+              elif length == 127:
+                  length = struct.unpack("!Q", await reader.readexactly(8))[0]
+              if length > 16 * 1024 * 1024:
+                  raise ValueError("Frame too large")
+              mask = await reader.readexactly(4) if masked else None
+              payload = await reader.readexactly(length) if length > 0 else b""
+              if mask is not None and payload:
+                  payload = unmask_bytes(payload, mask)
+              return opcode, payload
+
+          async def bridge_vnc(ws_reader: asyncio.StreamReader, ws_writer: asyncio.StreamWriter):
+              vnc_reader, vnc_writer = await asyncio.wait_for(
+                  asyncio.open_connection(VNC_HOST, VNC_PORT, limit=4 * 1024 * 1024),
+                  timeout=5.0,
+              )
+              set_tcp_nodelay(vnc_writer)
+              vnc_writers.add(ws_writer)
+
+              async def tcp_to_ws():
+                  try:
+                      while True:
+                          chunk = await vnc_reader.read(131072)
+                          if not chunk:
+                              break
+                          if ws_writer.is_closing():
+                              break
+                          ws_writer.write(make_ws_frame(0x2, chunk))
+                          await asyncio.wait_for(ws_writer.drain(), timeout=15.0)
+                  except Exception:
+                      pass
+
+              async def ws_to_tcp():
+                  try:
+                      while True:
+                          opcode, payload = await read_ws_frame(ws_reader)
+                          if opcode == 0x8:
+                              if not ws_writer.is_closing():
+                                  ws_writer.write(b"\x88\x00")
+                                  await asyncio.wait_for(ws_writer.drain(), timeout=5.0)
+                              break
+                          if opcode == 0x9:
+                              if not ws_writer.is_closing():
+                                  ws_writer.write(make_ws_frame(0xA, payload))
+                                  await asyncio.wait_for(ws_writer.drain(), timeout=5.0)
+                              continue
+                          if opcode == 0xA:
+                              continue
+                          if opcode in (0x0, 0x1, 0x2) and payload:
+                              vnc_writer.write(payload)
+                              await asyncio.wait_for(vnc_writer.drain(), timeout=15.0)
+                  except Exception:
+                      pass
+
+              t1 = asyncio.create_task(tcp_to_ws())
+              t2 = asyncio.create_task(ws_to_tcp())
+              try:
+                  done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                  for p in pending:
+                      p.cancel()
+                  await asyncio.gather(*pending, return_exceptions=True)
+              finally:
+                  vnc_writers.discard(ws_writer)
+                  try:
+                      vnc_writer.close()
+                  except Exception:
+                      pass
+
+          async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+              set_tcp_nodelay(writer)
+              try:
+                  header_bytes = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
+                  lines = header_bytes.decode("latin1", errors="ignore").split("\r\n")
+                  req_line = lines[0] if lines else ""
+                  parts = req_line.split(" ")
+                  path = parts[1].split("?", 1)[0] if len(parts) >= 2 else "/"
+                  headers = {}
+                  for line in lines[1:]:
+                      if ":" in line:
+                          k, v = line.split(":", 1)
+                          headers[k.strip().lower()] = v.strip()
+
+                  ws_key = headers.get("sec-websocket-key")
+                  if not ws_key:
+                      writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                      await writer.drain()
+                      writer.close()
+                      return
+
+                  accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+                  req_protos = [p.strip() for p in headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+                  is_audio = path.rstrip("/") == "/audio"
+
+                  proto_hdr = ""
+                  if is_audio and "syed-audio" in req_protos:
+                      proto_hdr = "Sec-WebSocket-Protocol: syed-audio\r\n"
+                  elif (not is_audio) and "binary" in req_protos:
+                      proto_hdr = "Sec-WebSocket-Protocol: binary\r\n"
+
+                  resp = (
+                      "HTTP/1.1 101 Switching Protocols\r\n"
+                      "Upgrade: websocket\r\n"
+                      "Connection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {accept}\r\n"
+                      f"{proto_hdr}\r\n"
+                  ).encode("ascii")
+                  writer.write(resp)
+                  await writer.drain()
+
+                  if is_audio:
+                      audio_clients.add(writer)
+                      try:
+                          while True:
+                              opcode, payload = await read_ws_frame(reader)
+                              if opcode == 0x8:
+                                  break
+                              if opcode == 0x9 and not writer.is_closing():
+                                  writer.write(make_ws_frame(0xA, payload))
+                                  await writer.drain()
+                      except Exception:
+                          pass
+                      finally:
+                          audio_clients.discard(writer)
+                  else:
+                      await bridge_vnc(reader, writer)
+              except Exception:
+                  pass
+              finally:
+                  audio_clients.discard(writer)
+                  vnc_writers.discard(writer)
+                  try:
+                      writer.close()
+                  except Exception:
+                      pass
+
+          async def heartbeat_clients():
+              while True:
+                  await asyncio.sleep(20)
+                  for w in list(audio_clients) + list(vnc_writers):
+                      try:
+                          if not w.is_closing() and w.transport.get_write_buffer_size() < 65536:
+                              w.write(b"\x89\x00")
+                      except Exception:
+                          audio_clients.discard(w)
+                          vnc_writers.discard(w)
+
+          async def pump_audio():
+              env = os.environ.copy()
+              env["PULSE_SERVER"] = "unix:/tmp/pulse-syed.sock"
+              silent_runs = 0
+              while True:
+                  proc = None
+                  try:
+                      proc = await asyncio.create_subprocess_exec(
+                          "parec",
+                          "--server=unix:/tmp/pulse-syed.sock",
+                          "-d", "syed_audio.monitor",
+                          "--format=s16le",
+                          "--rate=24000",
+                          "--channels=2",
+                          "--latency-msec=40",
+                          stdout=asyncio.subprocess.PIPE,
+                          stderr=asyncio.subprocess.DEVNULL,
+                          env=env,
+                      )
+                      buf = bytearray()
+                      while proc.stdout:
+                          chunk = await proc.stdout.read(AUDIO_CHUNK_BYTES)
+                          if not chunk:
+                              break
+                          if not audio_clients:
+                              buf.clear()
+                              silent_runs = 0
+                              continue
+                          buf.extend(chunk)
+                          while len(buf) >= AUDIO_CHUNK_BYTES:
+                              frame_pcm = bytes(buf[:AUDIO_CHUNK_BYTES])
+                              del buf[:AUDIO_CHUNK_BYTES]
+                              if any(frame_pcm):
+                                  silent_runs = 0
+                              else:
+                                  silent_runs += 1
+                                  if silent_runs > 25:
+                                      continue
+                              ws_frame = make_ws_frame(0x2, frame_pcm)
+                              dead = []
+                              for w in list(audio_clients):
+                                  try:
+                                      if w.is_closing() or w.transport.get_write_buffer_size() > 65536:
+                                          continue
+                                      w.write(ws_frame)
+                                  except Exception:
+                                      dead.append(w)
+                              for w in dead:
+                                  audio_clients.discard(w)
+                                  try:
+                                      w.close()
+                                  except Exception:
+                                      pass
+                  except Exception:
+                      pass
+                  finally:
+                      if proc and proc.returncode is None:
+                          try:
+                              proc.kill()
+                          except Exception:
+                              pass
+                  await asyncio.sleep(1.5)
+
+          async def main():
+              server = await asyncio.start_server(
+                  handle_client,
+                  HOST,
+                  PORT,
+                  reuse_address=True,
+                  limit=4 * 1024 * 1024,
+              )
+              asyncio.create_task(pump_audio())
+              asyncio.create_task(heartbeat_clients())
+              async with server:
+                  await server.serve_forever()
+
+          if __name__ == "__main__":
+              asyncio.run(main())
+          PYBRIDGE
+          chmod +x "$HOME/.vnc/syed-ws-bridge.py"
+
+          # Start smooth 30 FPS TigerVNC server with -BlacklistThreshold 0 -BlacklistTimeout 0 so localhost bridge probes & reconnects NEVER trigger TigerVNC IP lockouts!
+          export USER="${USER:-$(whoami)}"
+          vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" || \
+            (vncserver -kill :1 2>/dev/null || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1; vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup")
+
+          # Wait up to 15s until xfdesktop + xfce4-panel are running AND TigerVNC :5901 is accepting RFB (never spam :5901!)
+          for i in $(seq 1 15); do
+            if pgrep -u "$USER" -x xfdesktop >/dev/null 2>&1 && pgrep -u "$USER" -x xfce4-panel >/dev/null 2>&1; then
+              if python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5901),1); b=s.recv(12); s.close(); assert b.startswith(b'RFB ')" 2>/dev/null; then
+                break
+              fi
+            fi
+            sleep 1
+          done
+
+          # Also re-apply wallpaper inside live XFCE session D-Bus just in case
+          XFCE_PID=$(pgrep -n xfce4-session || pgrep -n xfdesktop || true)
+          if [ -n "$XFCE_PID" ] && [ -r "/proc/$XFCE_PID/environ" ]; then
+            LIVE_DBUS=$(tr '\0' '\n' < "/proc/$XFCE_PID/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=' | head -n 1 || true)
+            if [ -n "$LIVE_DBUS" ]; then
+              export "$LIVE_DBUS"
+              DISPLAY=:1 "$HOME/.vnc/apply-wallpaper.sh" >>/tmp/wallpaper.log 2>&1 &
+            fi
+          fi
+
+          # Start unified pure-Python VNC+Audio WebSocket bridge on 127.0.0.1:6080 and verify live local RFB framing
+          setsid nohup python3 "$HOME/.vnc/syed-ws-bridge.py" < /dev/null > /tmp/ws-bridge.log 2>&1 &
+          echo $! > /tmp/syed-bridge.pid
+          disown 2>/dev/null || true
+          LOCAL_BRIDGE_OK=0
+          for bridge_try in 1 2 3 4; do
+            sleep 1
+            if python3 - << 'PYTEST'
+          import os, socket, struct, sys
+
+          def read_exact(sock, buf, n):
+              while len(buf) < n:
+                  chunk = sock.recv(max(n - len(buf), 512))
+                  if not chunk:
+                      raise RuntimeError("EOF")
+                  buf.extend(chunk)
+              out = bytes(buf[:n])
+              del buf[:n]
+              return out
+
+          def ws_read_frame(sock, buf):
+              b1, b2 = read_exact(sock, buf, 2)
+              length = b2 & 0x7F
+              if length == 126:
+                  length = struct.unpack("!H", read_exact(sock, buf, 2))[0]
+              elif length == 127:
+                  length = struct.unpack("!Q", read_exact(sock, buf, 8))[0]
+              payload = read_exact(sock, buf, length)
+              return (b1 & 0x0F), payload
+
+          def ws_send_masked(sock, opcode, data):
+              mask = os.urandom(4)
+              n = len(data)
+              hdr = bytes([0x80 | opcode, 0x80 | n]) if n < 126 else struct.pack("!BBH", 0x80 | opcode, 0xFE, n)
+              masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
+              sock.sendall(hdr + mask + masked)
+
+          s = socket.create_connection(("127.0.0.1", 6080), timeout=4)
+          s.settimeout(4)
+          req = (
+              "GET / HTTP/1.1\r\n"
+              "Host: 127.0.0.1:6080\r\n"
+              "Upgrade: websocket\r\n"
+              "Connection: Upgrade\r\n"
+              "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+              "Sec-WebSocket-Version: 13\r\n\r\n"
+          ).encode("ascii")
+          s.sendall(req)
+          raw = bytearray()
+          while b"\r\n\r\n" not in raw:
+              c = s.recv(1024)
+              if not c:
+                  raise RuntimeError("No HTTP response")
+              raw.extend(c)
+          sep = raw.index(b"\r\n\r\n")
+          headers = bytes(raw[:sep])
+          del raw[:sep + 4]
+          if b"101 " not in headers.split(b"\r\n", 1)[0]:
+              raise RuntimeError("No 101")
+          banner = b""
+          while len(banner) < 12:
+              op, payload = ws_read_frame(s, raw)
+              if op == 0x9:
+                  ws_send_masked(s, 0xA, payload)
+                  continue
+              if op == 0x8:
+                  raise RuntimeError("Closed before banner")
+              banner += payload
+          if not banner.startswith(b"RFB "):
+              raise RuntimeError("Bad RFB banner")
+          ws_send_masked(s, 0x2, b"RFB 003.008\n")
+          sec = b""
+          while len(sec) < 2:
+              op, payload = ws_read_frame(s, raw)
+              if op == 0x9:
+                  ws_send_masked(s, 0xA, payload)
+                  continue
+              if op == 0x8:
+                  raise RuntimeError("Closed before security types")
+              sec += payload
+          s.close()
+          assert sec[0] >= 1, f"Empty security types: {sec!r}"
+          print("Local unified WS->RFB bridge verified OK.")
+          PYTEST
+            then
+              LOCAL_BRIDGE_OK=1
+              break
+            fi
+          done
+          if [ "$LOCAL_BRIDGE_OK" -ne 1 ]; then
+            echo "Local WS->RFB bridge check failed."
+            cat /tmp/ws-bridge.log 2>/dev/null || true
+            exit 1
+          fi
+
+          # Fast public TLS WebSocket + bidirectional binary RFB handshake probe (preserves TCP leftover bytes & verifies client->server->TigerVNC binary framing)
+          cat << 'PYWSS' > /tmp/probe_wss_rfb.py
+          import base64, os, socket, ssl, struct, sys
+
+          host = sys.argv[1].strip()
+
+          def read_exact(sock, buf: bytearray, n: int) -> bytes:
+              while len(buf) < n:
+                  chunk = sock.recv(max(n - len(buf), 1024))
+                  if not chunk:
+                      raise RuntimeError("EOF")
+                  buf.extend(chunk)
+              out = bytes(buf[:n])
+              del buf[:n]
+              return out
+
+          def ws_read_frame(sock, buf: bytearray):
+              b1, b2 = read_exact(sock, buf, 2)
+              length = b2 & 0x7F
+              if length == 126:
+                  length = struct.unpack("!H", read_exact(sock, buf, 2))[0]
+              elif length == 127:
+                  length = struct.unpack("!Q", read_exact(sock, buf, 8))[0]
+              payload = read_exact(sock, buf, length)
+              return (b1 & 0x0F), payload
+
+          def ws_send_masked(sock, opcode: int, data: bytes):
+              mask = os.urandom(4)
+              n = len(data)
+              if n < 126:
+                  hdr = bytes([0x80 | opcode, 0x80 | n])
+              else:
+                  hdr = struct.pack("!BBH", 0x80 | opcode, 0xFE, n)
+              masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
+              sock.sendall(hdr + mask + masked)
+
+          try:
+              ctx = ssl.create_default_context()
+              raw = socket.create_connection((host, 443), timeout=8)
+              tls = ctx.wrap_socket(raw, server_hostname=host)
+              tls.settimeout(8)
+              key = base64.b64encode(os.urandom(16)).decode("ascii")
+              req = (
+                  "GET / HTTP/1.1\r\n"
+                  f"Host: {host}\r\n"
+                  "Upgrade: websocket\r\n"
+                  "Connection: Upgrade\r\n"
+                  f"Sec-WebSocket-Key: {key}\r\n"
+                  "Sec-WebSocket-Version: 13\r\n"
+                  "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n"
+              ).encode("ascii")
+              tls.sendall(req)
+              buf = bytearray()
+              while b"\r\n\r\n" not in buf:
+                  c = tls.recv(1024)
+                  if not c:
+                      raise RuntimeError("No HTTP response")
+                  buf.extend(c)
+              sep = buf.index(b"\r\n\r\n")
+              headers = bytes(buf[:sep])
+              del buf[:sep + 4]
+              status_line = headers.split(b"\r\n", 1)[0]
+              if b"101 " not in status_line:
+                  raise RuntimeError(f"Upgrade failed: {status_line!r}")
+              banner = b""
+              while len(banner) < 12:
+                  op, payload = ws_read_frame(tls, buf)
+                  if op == 0x9:
+                      ws_send_masked(tls, 0xA, payload)
+                      continue
+                  if op == 0x8:
+                      raise RuntimeError("Closed before RFB banner")
+                  banner += payload
+              if not banner.startswith(b"RFB "):
+                  raise RuntimeError(f"Bad RFB banner: {banner!r}")
+              # Verify bidirectional binary framing back to TigerVNC
+              ws_send_masked(tls, 0x2, b"RFB 003.008\n")
+              sec = b""
+              while len(sec) < 2:
+                  op, payload = ws_read_frame(tls, buf)
+                  if op == 0x9:
+                      ws_send_masked(tls, 0xA, payload)
+                      continue
+                  if op == 0x8:
+                      raise RuntimeError("Closed before security types")
+                  sec += payload
+              tls.close()
+              if sec[0] < 1:
+                  raise RuntimeError(f"Empty RFB security types: {sec!r}")
+              sys.exit(0)
+          except Exception as exc:
+              print(f"WSS probe failed for {host}: {exc}", file=sys.stderr)
+              sys.exit(1)
+          PYWSS
+
+          # Fast, WebSocket-verified tunnel allocation with PID tracking and multi-round retries so Loop 1 & Loop 2 never die early
+          TUNNEL_HOST=""
+          TUNNEL_READY=0
+          TUNNEL_KIND=""
+
+          stop_pid_file() {
+            local pf="$1"
+            if [ -f "$pf" ]; then
+              local old_pid
+              old_pid=$(cat "$pf" 2>/dev/null || true)
+              if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+                kill "$old_pid" 2>/dev/null || true
+                sleep 0.5
+                kill -9 "$old_pid" 2>/dev/null || true
+              fi
+              rm -f "$pf"
+            fi
+          }
+
+          ensure_cloudflared_bin() {
+            if [ -x /tmp/cloudflared ]; then
+              return 0
+            fi
+            curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+            [ -x /tmp/cloudflared ]
+          }
+
+          try_cloudflare() {
+            ensure_cloudflared_bin || return 1
+            local proto="$1"
+            rm -f /tmp/tunnel.log
+            stop_pid_file /tmp/syed-cf.pid
+            sleep 1
+            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto" < /dev/null > /tmp/tunnel.log 2>&1 &
+            local cf_pid=$!
+            echo "$cf_pid" > /tmp/syed-cf.pid
+            disown 2>/dev/null || true
+
+            local candidate=""
+            local registered=0
+            for i in $(seq 1 26); do
+              if ! kill -0 "$cf_pid" 2>/dev/null; then
+                echo "Cloudflare ($proto) exited early:"
+                tail -n 3 /tmp/tunnel.log 2>/dev/null || true
+                break
+              fi
+              candidate=$(grep -oE '[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | head -n 1 || true)
+              if grep -q "Registered tunnel connection" /tmp/tunnel.log 2>/dev/null; then
+                registered=1
+              fi
+              if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
+                for probe_try in 1 2 3 4 5 6; do
+                  sleep 1
+                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
+                    TUNNEL_HOST="$candidate"
+                    TUNNEL_READY=1
+                    TUNNEL_KIND="cloudflared"
+                    echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
+                    return 0
+                  fi
+                done
+                echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
+                break
+              fi
+              sleep 0.6
+            done
+
+            stop_pid_file /tmp/syed-cf.pid
+            return 1
+          }
+
+          try_localhost_run() {
+            rm -f /tmp/tunnel_lhr.log
+            stop_pid_file /tmp/syed-lhr.pid
+            sleep 1
+            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
+            local lhr_pid=$!
+            echo "$lhr_pid" > /tmp/syed-lhr.pid
+            disown 2>/dev/null || true
+
+            local candidate=""
+            for i in $(seq 1 16); do
+              if ! kill -0 "$lhr_pid" 2>/dev/null; then
+                echo "Backup tunnel exited early:"
+                tail -n 3 /tmp/tunnel_lhr.log 2>/dev/null || true
+                break
+              fi
+              candidate=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' /tmp/tunnel_lhr.log 2>/dev/null | head -n 1 || true)
+              if [ -n "$candidate" ]; then
+                for probe_try in 1 2 3 4 5; do
+                  sleep 1.2
+                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
+                    TUNNEL_HOST="$candidate"
+                    TUNNEL_READY=1
+                    TUNNEL_KIND="lhr"
+                    echo "Backup HTTPS/WSS tunnel verified: $TUNNEL_HOST"
+                    return 0
+                  fi
+                done
+                break
+              fi
+              sleep 1
+            done
+
+            stop_pid_file /tmp/syed-lhr.pid
+            return 1
+          }
+
+          # Fast Cloudflare Auto first, then HTTP/2 for 5-hour stability & backup failover across 2 rounds
+          for round in 1 2; do
+            try_cloudflare "auto" || try_cloudflare "http2" || try_cloudflare "quic" || try_localhost_run || true
+            if [ "$TUNNEL_READY" -eq 1 ]; then
+              break
+            fi
+            echo "Tunnel round $round failed, waiting 5s before retry..."
+            sleep 5
+          done
+
+          if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
+            echo "Failed to allocate verified live desktop tunnel."
+            cat /tmp/tunnel.log 2>/dev/null || true
+            cat /tmp/tunnel_lhr.log 2>/dev/null || true
+            exit 1
+          fi
+          printf "%s" "$TUNNEL_KIND" > /tmp/syed-tunnel-kind
+
+          python3 - "$TUNNEL_HOST" "$VNC_SECRET" << 'PYEOF'
+          import datetime, json, os, sys
+          loop_num = int(os.environ.get("LOOP_INDEX", "1") or "1")
+          payload = {
+              "viewerHost": sys.argv[1],
+              "vncSecret": sys.argv[2],
+              "duration": "10 Hours",
+              "loop": loop_num,
+              "totalLoops": 2,
+              "loopDurationHours": 5,
+              "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+          }
+          with open("connection-details.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f)
+          PYEOF
+
+          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/2)."
+
+      - name: Publish Live Viewer Session
+        if: steps.desktop.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdp-connection-details-loop-${{ matrix.loop }}
+          path: connection-details.json
+          retention-days: 1
+
+      - name: Keep Live Desktop Active (5-Hour Loop, 10 Hours Total)
+        if: steps.desktop.outcome == 'success'
+        continue-on-error: true
+        env:
+          LOOP_INDEX: ${{ matrix.loop }}
+        run: |
+          END_TS=$(( $(date +%s) + 18000 ))
+          LAST_BEAT=0
+          TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
+          echo "Starting Loop ${LOOP_INDEX}/2 (5 hours active)..."
+
+          pid_alive() {
+            local pf="$1"
+            [ -f "$pf" ] || return 1
+            local p
+            p=$(cat "$pf" 2>/dev/null || true)
+            [ -n "$p" ] && kill -0 "$p" 2>/dev/null
+          }
+
+          stop_pid_file() {
+            local pf="$1"
+            if [ -f "$pf" ]; then
+              local old_pid
+              old_pid=$(cat "$pf" 2>/dev/null || true)
+              if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
+                kill "$old_pid" 2>/dev/null || true
+              fi
+              rm -f "$pf"
+            fi
+          }
+
+          while [ $(date +%s) -lt $END_TS ]; do
+            NOW_TS=$(date +%s)
+            if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
+              LAST_BEAT=$NOW_TS
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/2 alive — $((END_TS - NOW_TS))s remaining"
+            fi
+
+            # Heal TigerVNC if Xvnc ever exited unexpectedly
+            if ! python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5901),2); s.close()" 2>/dev/null; then
+              vncserver -kill :1 2>/dev/null || true
+              rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+              vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" 2>/dev/null || true
+            fi
+
+            # Heal unified VNC+Audio WebSocket bridge if it ever exited or stopped listening
+            if ! pid_alive /tmp/syed-bridge.pid || ! python3 -c "import socket; s=socket.create_connection(('127.0.0.1',6080),2); s.close()" 2>/dev/null; then
+              stop_pid_file /tmp/syed-bridge.pid
+              sleep 1
+              setsid nohup python3 "$HOME/.vnc/syed-ws-bridge.py" < /dev/null >> /tmp/ws-bridge.log 2>&1 &
+              echo $! > /tmp/syed-bridge.pid
+              disown 2>/dev/null || true
+            fi
+
+            # Auto-restart tunnel in-place instead of killing the whole 5-hour loop on transient disconnects
+            if [ "$TUNNEL_KIND" = "cloudflared" ] && ! pid_alive /tmp/syed-cf.pid; then
+              echo "[$(date -u +%H:%M:%S)] Cloudflare tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
+              if [ -x /tmp/cloudflared ]; then
+                setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol http2 < /dev/null >> /tmp/tunnel.log 2>&1 &
+                echo $! > /tmp/syed-cf.pid
+                disown 2>/dev/null || true
+              fi
+            fi
+            if [ "$TUNNEL_KIND" = "lhr" ] && ! pid_alive /tmp/syed-lhr.pid; then
+              echo "[$(date -u +%H:%M:%S)] Backup tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
+              setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null >> /tmp/tunnel_lhr.log 2>&1 &
+              echo $! > /tmp/syed-lhr.pid
+              disown 2>/dev/null || true
+            fi
+
+            sleep 25
+          done
+
+          # Cleanly stop only our tracked PIDs at the end of this 5-hour loop (never kill runner shell!)
+          stop_pid_file /tmp/syed-cf.pid
+          stop_pid_file /tmp/syed-lhr.pid
+          stop_pid_file /tmp/syed-bridge.pid
+          pulseaudio --kill 2>/dev/null || true
+          vncserver -kill :1 2>/dev/null || true
+          echo "Loop ${LOOP_INDEX}/2 (5 hours) ended cleanly."
+          exit 0
