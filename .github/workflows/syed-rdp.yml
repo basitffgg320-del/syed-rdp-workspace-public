@@ -993,9 +993,29 @@ jobs:
               masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
               sock.sendall(hdr + mask + masked)
 
+          def resolve_via_doh(target_host: str):
+              import json, urllib.request
+              doh_urls = [
+                  f"https://1.1.1.1/dns-query?name={target_host}&type=A",
+                  f"https://dns.google/resolve?name={target_host}&type=A",
+              ]
+              for url in doh_urls:
+                  try:
+                      req = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
+                      with urllib.request.urlopen(req, timeout=5) as resp:
+                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                      for ans in (data.get("Answer") or []):
+                          if ans.get("type") == 1 and isinstance(ans.get("data"), str):
+                              return ans["data"].strip()
+                  except Exception:
+                      continue
+              return None
+
           try:
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((host, 443), timeout=8)
+              resolved_ip = resolve_via_doh(host)
+              connect_target = resolved_ip if resolved_ip else host
+              raw = socket.create_connection((connect_target, 443), timeout=8)
               tls = ctx.wrap_socket(raw, server_hostname=host)
               tls.settimeout(8)
               key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -1075,7 +1095,7 @@ jobs:
             if [ -x /tmp/cloudflared ]; then
               return 0
             fi
-            curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+            curl -fsSL --connect-timeout 15 --max-time 60 --retry 4 --retry-all-errors --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
             [ -x /tmp/cloudflared ]
           }
 
@@ -1092,19 +1112,19 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 26); do
+            for i in $(seq 1 30); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
                 break
               fi
-              candidate=$(grep -oE '[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | head -n 1 || true)
+              candidate=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | grep -v 'api\.trycloudflare\.com' | head -n 1 | sed 's|https://||' || true)
               if grep -q "Registered tunnel connection" /tmp/tunnel.log 2>/dev/null; then
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_try in $(seq 1 12); do
-                  sleep 1.5
+                sleep 3
+                for probe_try in $(seq 1 10); do
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
                     TUNNEL_READY=1
@@ -1112,6 +1132,7 @@ jobs:
                     echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
                   fi
+                  sleep 2
                 done
                 echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
                 break
@@ -1266,7 +1287,7 @@ jobs:
             if [ -x /tmp/cloudflared ]; then
               return 0
             fi
-            curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+            curl -fsSL --connect-timeout 15 --max-time 60 --retry 4 --retry-all-errors --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
             [ -x /tmp/cloudflared ]
           }
 
@@ -1282,22 +1303,23 @@ jobs:
             disown 2>/dev/null || true
             local candidate=""
             local registered=0
-            for i in $(seq 1 26); do
+            for i in $(seq 1 30); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 break
               fi
-              candidate=$(grep -oE '[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | head -n 1 || true)
+              candidate=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | grep -v 'api\.trycloudflare\.com' | head -n 1 | sed 's|https://||' || true)
               if grep -q "Registered tunnel connection" /tmp/tunnel.log 2>/dev/null; then
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_try in $(seq 1 12); do
-                  sleep 1.5
+                sleep 3
+                for probe_try in $(seq 1 10); do
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     NEW_HOST="$candidate"
                     NEW_KIND="cloudflared"
                     return 0
                   fi
+                  sleep 2
                 done
                 break
               fi
@@ -1483,8 +1505,44 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Resume Live Desktop Active (Final)
+      - name: Resume Live Desktop Active (After Heal 3)
+        id: keep4
         if: steps.desktop.outcome == 'success' && steps.keep3.outputs.heal == 'true'
+        continue-on-error: true
+        env:
+          LOOP_INDEX: ${{ matrix.loop }}
+        run: |
+          bash /tmp/syed-keep-alive.sh 1
+          exit 0
+
+      - name: Publish Healed Viewer Session (4)
+        if: steps.desktop.outcome == 'success' && steps.keep4.outputs.heal == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdp-connection-details-loop-${{ matrix.loop }}-r4
+          path: connection-details.json
+          retention-days: 1
+
+      - name: Resume Live Desktop Active (After Heal 4)
+        id: keep5
+        if: steps.desktop.outcome == 'success' && steps.keep4.outputs.heal == 'true'
+        continue-on-error: true
+        env:
+          LOOP_INDEX: ${{ matrix.loop }}
+        run: |
+          bash /tmp/syed-keep-alive.sh 1
+          exit 0
+
+      - name: Publish Healed Viewer Session (5)
+        if: steps.desktop.outcome == 'success' && steps.keep5.outputs.heal == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdp-connection-details-loop-${{ matrix.loop }}-r5
+          path: connection-details.json
+          retention-days: 1
+
+      - name: Resume Live Desktop Active (Final)
+        if: steps.desktop.outcome == 'success' && steps.keep5.outputs.heal == 'true'
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
