@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cloud-desktop:
-    name: Cloud Desktop (Loop ${{ matrix.loop }}/2)
+    name: Cloud Desktop (Loop ${{ matrix.loop }}/1)
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 360
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        loop: [1, 2]
+        loop: [1]
 
     steps:
       - name: Checkout Workspace Assets
@@ -23,11 +23,11 @@ jobs:
 
       - name: Install HD Desktop & Live Stream Stack
         run: |
-          # Download cloudflared in parallel fast so boot finishes in ~2 minutes
-          ( (curl -fsSL --connect-timeout 8 --max-time 25 --retry 2 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared) || rm -f /tmp/cloudflared ) &
+          # Download cloudflared in parallel fast so boot finishes quickly
+          ( (curl -fsSL --connect-timeout 6 --max-time 20 --retry 2 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared) || rm -f /tmp/cloudflared ) &
           CF_DL_PID=$!
 
-          # Skip slow third-party repos (Microsoft/Azure/Yarn/Mono/etc.) so apt-get update finishes in ~2s
+          # Skip slow third-party repos (Microsoft/Azure/Yarn/Mono/etc.) so apt-get update finishes in ~1-2s
           sudo mkdir -p /tmp/apt-sources-disabled
           for f in /etc/apt/sources.list.d/*; do
             [ -e "$f" ] || continue
@@ -37,9 +37,9 @@ jobs:
             esac
           done
 
-          # Disable slow man-db & needrestart triggers during container boot
+          # Disable slow man-db, needrestart, translation downloads & dpkg fsync on ephemeral runner
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections 2>/dev/null || true
-          APT_OPTS="-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+          APT_OPTS="-o Acquire::Languages=none -o Acquire::Queue-Mode=access -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
           PKGS="xfce4 xfce4-settings xfce4-terminal thunar dbus-x11 shared-mime-info libgdk-pixbuf2.0-bin librsvg2-common xfonts-base x11-xserver-utils tigervnc-standalone-server tigervnc-tools feh wmctrl pulseaudio pulseaudio-utils fonts-liberation fonts-dejavu-core adwaita-icon-theme gnome-themes-extra"
 
           install_stack() {
@@ -68,6 +68,14 @@ jobs:
         env:
           LOOP_INDEX: ${{ matrix.loop }}
         run: |
+          # Pre-warm Cloudflare HTTP/2 tunnel in parallel while desktop, audio & bridge start
+          rm -f /tmp/tunnel.log /tmp/syed-cf.pid
+          if [ -x /tmp/cloudflared ]; then
+            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol http2 < /dev/null > /tmp/tunnel.log 2>&1 &
+            echo $! > /tmp/syed-cf.pid
+            disown 2>/dev/null || true
+          fi
+
           VNC_SECRET=$(python3 -c 'import secrets, string; chars = string.ascii_letters + string.digits; print("".join(secrets.choice(chars) for _ in range(8)))')
           echo "::add-mask::$VNC_SECRET"
 
@@ -546,7 +554,10 @@ jobs:
             --load="module-null-sink sink_name=syed_audio sink_properties=device.description=SYED_Audio" \
             --load="module-rescue-streams" \
             --load="module-always-sink" >/tmp/pulseaudio.log 2>&1 || true
-          sleep 1
+          for _p in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            [ -S /tmp/pulse-syed.sock ] && break
+            sleep 0.1
+          done
           pactl -s unix:/tmp/pulse-syed.sock set-default-sink syed_audio 2>/dev/null || true
           pactl -s unix:/tmp/pulse-syed.sock set-sink-mute syed_audio 0 2>/dev/null || true
           pactl -s unix:/tmp/pulse-syed.sock set-sink-volume syed_audio 100% 2>/dev/null || true
@@ -842,14 +853,14 @@ jobs:
           vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" || \
             (vncserver -kill :1 2>/dev/null || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1; vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup")
 
-          # Wait up to 15s until xfdesktop + xfce4-panel are running AND TigerVNC :5901 is accepting RFB (never spam :5901!)
-          for i in $(seq 1 15); do
+          # Wait rapidly until xfdesktop + xfce4-panel are running AND TigerVNC :5901 is accepting RFB
+          for i in $(seq 1 40); do
             if pgrep -u "$USER" -x xfdesktop >/dev/null 2>&1 && pgrep -u "$USER" -x xfce4-panel >/dev/null 2>&1; then
-              if python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5901),1); b=s.recv(12); s.close(); assert b.startswith(b'RFB ')" 2>/dev/null; then
+              if python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5901),0.5); b=s.recv(12); s.close(); assert b.startswith(b'RFB ')" 2>/dev/null; then
                 break
               fi
             fi
-            sleep 1
+            sleep 0.25
           done
 
           # Also re-apply wallpaper inside live XFCE session D-Bus just in case
@@ -867,8 +878,12 @@ jobs:
           echo $! > /tmp/syed-bridge.pid
           disown 2>/dev/null || true
           LOCAL_BRIDGE_OK=0
-          for bridge_try in 1 2 3 4; do
-            sleep 1
+          for bridge_try in 1 2 3 4 5 6 7 8; do
+            if [ "$bridge_try" -eq 1 ]; then
+              sleep 0.15
+            else
+              sleep 0.25
+            fi
             if python3 - << 'PYTEST'
           import os, socket, struct, sys
 
@@ -995,9 +1010,9 @@ jobs:
 
           try:
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((host, 443), timeout=8)
+              raw = socket.create_connection((host, 443), timeout=4)
               tls = ctx.wrap_socket(raw, server_hostname=host)
-              tls.settimeout(8)
+              tls.settimeout(4)
               key = base64.b64encode(os.urandom(16)).decode("ascii")
               req = (
                   "GET / HTTP/1.1\r\n"
@@ -1064,7 +1079,7 @@ jobs:
               old_pid=$(cat "$pf" 2>/dev/null || true)
               if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
                 kill "$old_pid" 2>/dev/null || true
-                sleep 0.5
+                sleep 0.15
                 kill -9 "$old_pid" 2>/dev/null || true
               fi
               rm -f "$pf"
@@ -1075,24 +1090,34 @@ jobs:
             if [ -x /tmp/cloudflared ]; then
               return 0
             fi
-            curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+            curl -fsSL --connect-timeout 10 --max-time 35 --retry 2 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
             [ -x /tmp/cloudflared ]
           }
 
           try_cloudflare() {
             ensure_cloudflared_bin || return 1
             local proto="$1"
-            rm -f /tmp/tunnel.log
-            stop_pid_file /tmp/syed-cf.pid
-            sleep 1
-            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto" < /dev/null > /tmp/tunnel.log 2>&1 &
-            local cf_pid=$!
-            echo "$cf_pid" > /tmp/syed-cf.pid
-            disown 2>/dev/null || true
+            local reuse_prewarm="${2:-0}"
+            local cf_pid=""
+            if [ "$reuse_prewarm" -eq 1 ] && [ -f /tmp/syed-cf.pid ]; then
+              local existing_pid
+              existing_pid=$(cat /tmp/syed-cf.pid 2>/dev/null || true)
+              if [ -n "$existing_pid" ] && kill -0 "$existing_pid" 2>/dev/null; then
+                cf_pid="$existing_pid"
+              fi
+            fi
+            if [ -z "$cf_pid" ]; then
+              rm -f /tmp/tunnel.log
+              stop_pid_file /tmp/syed-cf.pid
+              setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto" < /dev/null > /tmp/tunnel.log 2>&1 &
+              cf_pid=$!
+              echo "$cf_pid" > /tmp/syed-cf.pid
+              disown 2>/dev/null || true
+            fi
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 26); do
+            for i in $(seq 1 36); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
@@ -1103,8 +1128,8 @@ jobs:
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_try in 1 2 3 4 5 6; do
-                  sleep 1
+                for probe_delay in 0.2 0.5 0.8 1 1; do
+                  sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
                     TUNNEL_READY=1
@@ -1116,7 +1141,7 @@ jobs:
                 echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
                 break
               fi
-              sleep 0.6
+              sleep 0.25
             done
 
             stop_pid_file /tmp/syed-cf.pid
@@ -1126,14 +1151,13 @@ jobs:
           try_localhost_run() {
             rm -f /tmp/tunnel_lhr.log
             stop_pid_file /tmp/syed-lhr.pid
-            sleep 1
-            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
+            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
             local lhr_pid=$!
             echo "$lhr_pid" > /tmp/syed-lhr.pid
             disown 2>/dev/null || true
 
             local candidate=""
-            for i in $(seq 1 16); do
+            for i in $(seq 1 30); do
               if ! kill -0 "$lhr_pid" 2>/dev/null; then
                 echo "Backup tunnel exited early:"
                 tail -n 3 /tmp/tunnel_lhr.log 2>/dev/null || true
@@ -1141,8 +1165,8 @@ jobs:
               fi
               candidate=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' /tmp/tunnel_lhr.log 2>/dev/null | head -n 1 || true)
               if [ -n "$candidate" ]; then
-                for probe_try in 1 2 3 4 5; do
-                  sleep 1.2
+                for probe_delay in 0.3 0.6 0.8 1; do
+                  sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
                     TUNNEL_READY=1
@@ -1153,21 +1177,25 @@ jobs:
                 done
                 break
               fi
-              sleep 1
+              sleep 0.3
             done
 
             stop_pid_file /tmp/syed-lhr.pid
             return 1
           }
 
-          # Fast Cloudflare Auto first, then HTTP/2 for 5-hour stability & backup failover across 2 rounds
+          # Fast pre-warmed Cloudflare HTTP/2 first (no QUIC UDP stall), then auto/quic & backup failover across 2 rounds
           for round in 1 2; do
-            try_cloudflare "auto" || try_cloudflare "http2" || try_cloudflare "quic" || try_localhost_run || true
+            if [ "$round" -eq 1 ]; then
+              try_cloudflare "http2" 1 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || try_localhost_run || true
+            else
+              try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || try_localhost_run || true
+            fi
             if [ "$TUNNEL_READY" -eq 1 ]; then
               break
             fi
-            echo "Tunnel round $round failed, waiting 5s before retry..."
-            sleep 5
+            echo "Tunnel round $round failed, waiting 2s before retry..."
+            sleep 2
           done
 
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
@@ -1184,17 +1212,17 @@ jobs:
           payload = {
               "viewerHost": sys.argv[1],
               "vncSecret": sys.argv[2],
-              "duration": "10 Hours",
+              "duration": "6 Hours",
               "loop": loop_num,
-              "totalLoops": 2,
-              "loopDurationHours": 5,
+              "totalLoops": 1,
+              "loopDurationHours": 6,
               "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
           }
           with open("connection-details.json", "w", encoding="utf-8") as f:
               json.dump(payload, f)
           PYEOF
 
-          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/2)."
+          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/1)."
 
       - name: Publish Live Viewer Session
         if: steps.desktop.outcome == 'success'
@@ -1204,16 +1232,18 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Keep Live Desktop Active (5-Hour Loop, 10 Hours Total)
+      - name: Keep Live Desktop Active (6-Hour Single Loop)
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
         run: |
-          END_TS=$(( $(date +%s) + 18000 ))
+          LOOP_SEC=21300
+          LOOP_HOURS=6
+          END_TS=$(( $(date +%s) + LOOP_SEC ))
           LAST_BEAT=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
-          echo "Starting Loop ${LOOP_INDEX}/2 (5 hours active)..."
+          echo "Starting Loop ${LOOP_INDEX}/1 (6 hours active)..."
 
           pid_alive() {
             local pf="$1"
@@ -1239,7 +1269,7 @@ jobs:
             NOW_TS=$(date +%s)
             if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
               LAST_BEAT=$NOW_TS
-              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/2 alive — $((END_TS - NOW_TS))s remaining"
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/1 alive — $((END_TS - NOW_TS))s remaining"
             fi
 
             # Heal TigerVNC if Xvnc ever exited unexpectedly
@@ -1283,5 +1313,5 @@ jobs:
           stop_pid_file /tmp/syed-bridge.pid
           pulseaudio --kill 2>/dev/null || true
           vncserver -kill :1 2>/dev/null || true
-          echo "Loop ${LOOP_INDEX}/2 (5 hours) ended cleanly."
+          echo "Loop ${LOOP_INDEX}/1 (6 hours) ended cleanly."
           exit 0
