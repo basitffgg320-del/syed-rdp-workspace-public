@@ -993,29 +993,9 @@ jobs:
               masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
               sock.sendall(hdr + mask + masked)
 
-          def resolve_via_doh(target_host: str):
-              import json, urllib.request
-              doh_urls = [
-                  f"https://1.1.1.1/dns-query?name={target_host}&type=A",
-                  f"https://dns.google/resolve?name={target_host}&type=A",
-              ]
-              for url in doh_urls:
-                  try:
-                      req = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
-                      with urllib.request.urlopen(req, timeout=5) as resp:
-                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                      for ans in (data.get("Answer") or []):
-                          if ans.get("type") == 1 and isinstance(ans.get("data"), str):
-                              return ans["data"].strip()
-                  except Exception:
-                      continue
-              return None
-
           try:
               ctx = ssl.create_default_context()
-              resolved_ip = resolve_via_doh(host)
-              connect_target = resolved_ip if resolved_ip else host
-              raw = socket.create_connection((connect_target, 443), timeout=8)
+              raw = socket.create_connection((host, 443), timeout=8)
               tls = ctx.wrap_socket(raw, server_hostname=host)
               tls.settimeout(8)
               key = base64.b64encode(os.urandom(16)).decode("ascii")
@@ -1095,7 +1075,7 @@ jobs:
             if [ -x /tmp/cloudflared ]; then
               return 0
             fi
-            curl -fsSL --connect-timeout 15 --max-time 60 --retry 4 --retry-all-errors --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+            curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
             [ -x /tmp/cloudflared ]
           }
 
@@ -1112,18 +1092,18 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 30); do
+            for i in $(seq 1 26); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
                 break
               fi
-              candidate=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | grep -v 'api\.trycloudflare\.com' | head -n 1 | sed 's|https://||' || true)
+              candidate=$(grep -oE '[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | head -n 1 || true)
               if grep -q "Registered tunnel connection" /tmp/tunnel.log 2>/dev/null; then
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_try in $(seq 1 8); do
+                for probe_try in 1 2 3 4 5 6; do
                   sleep 1
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -1180,19 +1160,15 @@ jobs:
             return 1
           }
 
-          # Exact fast morning 10h order (auto first for ~60s boot with 3:00 left), DoH-verified across 2 rounds before backup localhost.run
+          # Fast Cloudflare Auto first, then HTTP/2 for 5-hour stability & backup failover across 2 rounds
           for round in 1 2; do
-            try_cloudflare "auto" || try_cloudflare "http2" || try_cloudflare "quic" || true
+            try_cloudflare "auto" || try_cloudflare "http2" || try_cloudflare "quic" || try_localhost_run || true
             if [ "$TUNNEL_READY" -eq 1 ]; then
               break
             fi
-            echo "Cloudflare round $round failed, waiting 3s before retry..."
-            sleep 3
+            echo "Tunnel round $round failed, waiting 5s before retry..."
+            sleep 5
           done
-          if [ "$TUNNEL_READY" -ne 1 ]; then
-            echo "Falling back to backup HTTPS/WSS tunnel..."
-            try_localhost_run || true
-          fi
 
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
             echo "Failed to allocate verified live desktop tunnel."
@@ -1201,10 +1177,8 @@ jobs:
             exit 1
           fi
           printf "%s" "$TUNNEL_KIND" > /tmp/syed-tunnel-kind
-          printf "%s" "$TUNNEL_HOST" > /tmp/syed-tunnel-host
-          printf "%s" "$VNC_SECRET" > /tmp/syed-vnc-secret
 
-          cat << 'PYEOF' > /tmp/syed-write-conn.py
+          python3 - "$TUNNEL_HOST" "$VNC_SECRET" << 'PYEOF'
           import datetime, json, os, sys
           loop_num = int(os.environ.get("LOOP_INDEX", "1") or "1")
           payload = {
@@ -1219,7 +1193,6 @@ jobs:
           with open("connection-details.json", "w", encoding="utf-8") as f:
               json.dump(payload, f)
           PYEOF
-          python3 /tmp/syed-write-conn.py "$TUNNEL_HOST" "$VNC_SECRET"
 
           echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/5)."
 
@@ -1232,7 +1205,6 @@ jobs:
           retention-days: 1
 
       - name: Keep Live Desktop Active (4x5h + 1x4h Loops, 24 Hours Total)
-        id: keep1
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         env:
@@ -1246,19 +1218,9 @@ jobs:
             LOOP_HOURS=5
           fi
           END_TS=$(( $(date +%s) + LOOP_SEC ))
-          printf "%s" "$END_TS" > /tmp/syed-end-ts
-          echo "Starting Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours active)..."
-
-          cat << 'KEEPSH' > /tmp/syed-keep-alive.sh
-          #!/usr/bin/env bash
-          ALLOW_HEAL="${1:-1}"
-          END_TS=$(cat /tmp/syed-end-ts 2>/dev/null || echo $(( $(date +%s) + 18000 )))
           LAST_BEAT=0
-          TICK=0
-          DEAD_STRIKES=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
-          TUNNEL_HOST=$(cat /tmp/syed-tunnel-host 2>/dev/null || echo "")
-          VNC_SECRET=$(cat /tmp/syed-vnc-secret 2>/dev/null || echo "")
+          echo "Starting Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours active)..."
 
           pid_alive() {
             local pf="$1"
@@ -1275,103 +1237,16 @@ jobs:
               old_pid=$(cat "$pf" 2>/dev/null || true)
               if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
                 kill "$old_pid" 2>/dev/null || true
-                sleep 0.5
-                kill -9 "$old_pid" 2>/dev/null || true
               fi
               rm -f "$pf"
             fi
           }
 
-          ensure_cloudflared_bin() {
-            if [ -x /tmp/cloudflared ]; then
-              return 0
-            fi
-            curl -fsSL --connect-timeout 15 --max-time 60 --retry 4 --retry-all-errors --retry-delay 2 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
-            [ -x /tmp/cloudflared ]
-          }
-
-          heal_cloudflare() {
-            ensure_cloudflared_bin || return 1
-            local proto="$1"
-            rm -f /tmp/tunnel.log
-            stop_pid_file /tmp/syed-cf.pid
-            sleep 1
-            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto" < /dev/null > /tmp/tunnel.log 2>&1 &
-            local cf_pid=$!
-            echo "$cf_pid" > /tmp/syed-cf.pid
-            disown 2>/dev/null || true
-            local candidate=""
-            local registered=0
-            for i in $(seq 1 30); do
-              if ! kill -0 "$cf_pid" 2>/dev/null; then
-                break
-              fi
-              candidate=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | grep -v 'api\.trycloudflare\.com' | head -n 1 | sed 's|https://||' || true)
-              if grep -q "Registered tunnel connection" /tmp/tunnel.log 2>/dev/null; then
-                registered=1
-              fi
-              if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_try in $(seq 1 8); do
-                  sleep 1
-                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
-                    NEW_HOST="$candidate"
-                    NEW_KIND="cloudflared"
-                    return 0
-                  fi
-                done
-                break
-              fi
-              sleep 0.6
-            done
-            stop_pid_file /tmp/syed-cf.pid
-            return 1
-          }
-
-          heal_lhr() {
-            rm -f /tmp/tunnel_lhr.log
-            stop_pid_file /tmp/syed-lhr.pid
-            sleep 1
-            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
-            local lhr_pid=$!
-            echo "$lhr_pid" > /tmp/syed-lhr.pid
-            disown 2>/dev/null || true
-            local candidate=""
-            for i in $(seq 1 16); do
-              if ! kill -0 "$lhr_pid" 2>/dev/null; then
-                break
-              fi
-              candidate=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' /tmp/tunnel_lhr.log 2>/dev/null | head -n 1 || true)
-              if [ -n "$candidate" ]; then
-                for probe_try in 1 2 3 4 5; do
-                  sleep 1.2
-                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
-                    NEW_HOST="$candidate"
-                    NEW_KIND="lhr"
-                    return 0
-                  fi
-                done
-                break
-              fi
-              sleep 1
-            done
-            stop_pid_file /tmp/syed-lhr.pid
-            return 1
-          }
-
-          cleanup_all() {
-            stop_pid_file /tmp/syed-cf.pid
-            stop_pid_file /tmp/syed-lhr.pid
-            stop_pid_file /tmp/syed-bridge.pid
-            pulseaudio --kill 2>/dev/null || true
-            vncserver -kill :1 2>/dev/null || true
-          }
-
           while [ $(date +%s) -lt $END_TS ]; do
             NOW_TS=$(date +%s)
-            TICK=$((TICK + 1))
             if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
               LAST_BEAT=$NOW_TS
-              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/5 alive — $((END_TS - NOW_TS))s remaining ($TUNNEL_KIND)"
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/5 alive — $((END_TS - NOW_TS))s remaining"
             fi
 
             # Heal TigerVNC if Xvnc ever exited unexpectedly
@@ -1390,160 +1265,30 @@ jobs:
               disown 2>/dev/null || true
             fi
 
-            # Detect dead tunnel process OR unresponsive public URL (HTTP 502/530/000) every ~50s
-            CHECKED_TUNNEL=0
-            TUNNEL_DEAD=0
+            # Auto-restart tunnel in-place instead of killing the whole 5-hour loop on transient disconnects
             if [ "$TUNNEL_KIND" = "cloudflared" ] && ! pid_alive /tmp/syed-cf.pid; then
-              CHECKED_TUNNEL=1
-              TUNNEL_DEAD=1
-            elif [ "$TUNNEL_KIND" = "lhr" ] && ! pid_alive /tmp/syed-lhr.pid; then
-              CHECKED_TUNNEL=1
-              TUNNEL_DEAD=1
-            elif [ -n "$TUNNEL_HOST" ] && { [ $((TICK % 2)) -eq 0 ] || [ "$DEAD_STRIKES" -gt 0 ]; }; then
-              CHECKED_TUNNEL=1
-              http_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://${TUNNEL_HOST}/" 2>/dev/null || true)
-              http_code="${http_code:-000}"
-              case "$http_code" in
-                000*|502|503|504|521|522|523|530)
-                  TUNNEL_DEAD=1
-                  echo "[$(date -u +%H:%M:%S)] Tunnel health check failed (HTTP $http_code) for $TUNNEL_HOST"
-                  ;;
-              esac
-            fi
-
-            if [ "$CHECKED_TUNNEL" -eq 1 ]; then
-              if [ "$TUNNEL_DEAD" -eq 1 ]; then
-                DEAD_STRIKES=$((DEAD_STRIKES + 1))
-              else
-                DEAD_STRIKES=0
+              echo "[$(date -u +%H:%M:%S)] Cloudflare tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
+              if [ -x /tmp/cloudflared ]; then
+                setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol http2 < /dev/null >> /tmp/tunnel.log 2>&1 &
+                echo $! > /tmp/syed-cf.pid
+                disown 2>/dev/null || true
               fi
             fi
-
-            if [ "$DEAD_STRIKES" -ge 2 ]; then
-              echo "[$(date -u +%H:%M:%S)] Tunnel confirmed down — allocating fresh verified tunnel inside Loop ${LOOP_INDEX}..."
-              stop_pid_file /tmp/syed-cf.pid
-              stop_pid_file /tmp/syed-lhr.pid
-              NEW_HOST=""
-              NEW_KIND=""
-              heal_cloudflare "auto" || heal_cloudflare "http2" || heal_cloudflare "quic" || heal_lhr || true
-              if [ -n "$NEW_HOST" ] && [ -n "$VNC_SECRET" ]; then
-                TUNNEL_HOST="$NEW_HOST"
-                TUNNEL_KIND="$NEW_KIND"
-                printf "%s" "$TUNNEL_HOST" > /tmp/syed-tunnel-host
-                printf "%s" "$TUNNEL_KIND" > /tmp/syed-tunnel-kind
-                python3 /tmp/syed-write-conn.py "$TUNNEL_HOST" "$VNC_SECRET"
-                DEAD_STRIKES=0
-                echo "[$(date -u +%H:%M:%S)] Healed tunnel verified ($TUNNEL_KIND): $TUNNEL_HOST"
-                if [ "$ALLOW_HEAL" = "1" ] && [ -n "$GITHUB_OUTPUT" ]; then
-                  echo "heal=true" >> "$GITHUB_OUTPUT"
-                  exit 0
-                fi
-              else
-                DEAD_STRIKES=1
-              fi
+            if [ "$TUNNEL_KIND" = "lhr" ] && ! pid_alive /tmp/syed-lhr.pid; then
+              echo "[$(date -u +%H:%M:%S)] Backup tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
+              setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null >> /tmp/tunnel_lhr.log 2>&1 &
+              echo $! > /tmp/syed-lhr.pid
+              disown 2>/dev/null || true
             fi
 
             sleep 25
           done
 
-          if [ -n "$GITHUB_OUTPUT" ]; then
-            echo "heal=false" >> "$GITHUB_OUTPUT"
-          fi
-          cleanup_all
-          exit 0
-          KEEPSH
-          chmod +x /tmp/syed-keep-alive.sh
-          bash /tmp/syed-keep-alive.sh 1
-          if ! grep -q "^heal=true$" "$GITHUB_OUTPUT" 2>/dev/null; then
-            echo "Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours) ended cleanly."
-          fi
-          exit 0
-
-      - name: Publish Healed Viewer Session (1)
-        if: steps.desktop.outcome == 'success' && steps.keep1.outputs.heal == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdp-connection-details-loop-${{ matrix.loop }}-r1
-          path: connection-details.json
-          retention-days: 1
-
-      - name: Resume Live Desktop Active (After Heal 1)
-        id: keep2
-        if: steps.desktop.outcome == 'success' && steps.keep1.outputs.heal == 'true'
-        continue-on-error: true
-        env:
-          LOOP_INDEX: ${{ matrix.loop }}
-        run: |
-          bash /tmp/syed-keep-alive.sh 1
-          exit 0
-
-      - name: Publish Healed Viewer Session (2)
-        if: steps.desktop.outcome == 'success' && steps.keep2.outputs.heal == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdp-connection-details-loop-${{ matrix.loop }}-r2
-          path: connection-details.json
-          retention-days: 1
-
-      - name: Resume Live Desktop Active (After Heal 2)
-        id: keep3
-        if: steps.desktop.outcome == 'success' && steps.keep2.outputs.heal == 'true'
-        continue-on-error: true
-        env:
-          LOOP_INDEX: ${{ matrix.loop }}
-        run: |
-          bash /tmp/syed-keep-alive.sh 1
-          exit 0
-
-      - name: Publish Healed Viewer Session (3)
-        if: steps.desktop.outcome == 'success' && steps.keep3.outputs.heal == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdp-connection-details-loop-${{ matrix.loop }}-r3
-          path: connection-details.json
-          retention-days: 1
-
-      - name: Resume Live Desktop Active (After Heal 3)
-        id: keep4
-        if: steps.desktop.outcome == 'success' && steps.keep3.outputs.heal == 'true'
-        continue-on-error: true
-        env:
-          LOOP_INDEX: ${{ matrix.loop }}
-        run: |
-          bash /tmp/syed-keep-alive.sh 1
-          exit 0
-
-      - name: Publish Healed Viewer Session (4)
-        if: steps.desktop.outcome == 'success' && steps.keep4.outputs.heal == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdp-connection-details-loop-${{ matrix.loop }}-r4
-          path: connection-details.json
-          retention-days: 1
-
-      - name: Resume Live Desktop Active (After Heal 4)
-        id: keep5
-        if: steps.desktop.outcome == 'success' && steps.keep4.outputs.heal == 'true'
-        continue-on-error: true
-        env:
-          LOOP_INDEX: ${{ matrix.loop }}
-        run: |
-          bash /tmp/syed-keep-alive.sh 1
-          exit 0
-
-      - name: Publish Healed Viewer Session (5)
-        if: steps.desktop.outcome == 'success' && steps.keep5.outputs.heal == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: rdp-connection-details-loop-${{ matrix.loop }}-r5
-          path: connection-details.json
-          retention-days: 1
-
-      - name: Resume Live Desktop Active (Final)
-        if: steps.desktop.outcome == 'success' && steps.keep5.outputs.heal == 'true'
-        continue-on-error: true
-        env:
-          LOOP_INDEX: ${{ matrix.loop }}
-        run: |
-          bash /tmp/syed-keep-alive.sh 0
+          # Cleanly stop only our tracked PIDs at the end of this 5-hour loop (never kill runner shell!)
+          stop_pid_file /tmp/syed-cf.pid
+          stop_pid_file /tmp/syed-lhr.pid
+          stop_pid_file /tmp/syed-bridge.pid
+          pulseaudio --kill 2>/dev/null || true
+          vncserver -kill :1 2>/dev/null || true
+          echo "Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours) ended cleanly."
           exit 0
