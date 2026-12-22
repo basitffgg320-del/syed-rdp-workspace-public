@@ -1123,8 +1123,8 @@ jobs:
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                sleep 3
-                for probe_try in $(seq 1 10); do
+                for probe_try in $(seq 1 8); do
+                  sleep 1
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
                     TUNNEL_READY=1
@@ -1132,7 +1132,6 @@ jobs:
                     echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
                   fi
-                  sleep 2
                 done
                 echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
                 break
@@ -1181,14 +1180,14 @@ jobs:
             return 1
           }
 
-          # Prefer rock-solid Cloudflare (HTTP/2 first for 5-hour+ stability) across 2 full rounds before touching localhost.run
+          # Exact fast morning 10h order (auto first for ~60s boot with 3:00 left), DoH-verified across 2 rounds before backup localhost.run
           for round in 1 2; do
-            try_cloudflare "http2" || try_cloudflare "auto" || try_cloudflare "quic" || true
+            try_cloudflare "auto" || try_cloudflare "http2" || try_cloudflare "quic" || true
             if [ "$TUNNEL_READY" -eq 1 ]; then
               break
             fi
-            echo "Cloudflare round $round failed, waiting 4s before retry..."
-            sleep 4
+            echo "Cloudflare round $round failed, waiting 3s before retry..."
+            sleep 3
           done
           if [ "$TUNNEL_READY" -ne 1 ]; then
             echo "Falling back to backup HTTPS/WSS tunnel..."
@@ -1312,14 +1311,13 @@ jobs:
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                sleep 3
-                for probe_try in $(seq 1 10); do
+                for probe_try in $(seq 1 8); do
+                  sleep 1
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     NEW_HOST="$candidate"
                     NEW_KIND="cloudflared"
                     return 0
                   fi
-                  sleep 2
                 done
                 break
               fi
@@ -1427,7 +1425,7 @@ jobs:
               stop_pid_file /tmp/syed-lhr.pid
               NEW_HOST=""
               NEW_KIND=""
-              heal_cloudflare "http2" || heal_cloudflare "auto" || heal_cloudflare "quic" || heal_lhr || true
+              heal_cloudflare "auto" || heal_cloudflare "http2" || heal_cloudflare "quic" || heal_lhr || true
               if [ -n "$NEW_HOST" ] && [ -n "$VNC_SECRET" ]; then
                 TUNNEL_HOST="$NEW_HOST"
                 TUNNEL_KIND="$NEW_KIND"
