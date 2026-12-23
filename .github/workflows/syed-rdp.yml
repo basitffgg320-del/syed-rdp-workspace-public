@@ -1010,9 +1010,9 @@ jobs:
 
           try:
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((host, 443), timeout=4)
+              raw = socket.create_connection((host, 443), timeout=6)
               tls = ctx.wrap_socket(raw, server_hostname=host)
-              tls.settimeout(4)
+              tls.settimeout(6)
               key = base64.b64encode(os.urandom(16)).decode("ascii")
               req = (
                   "GET / HTTP/1.1\r\n"
@@ -1117,7 +1117,7 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 36); do
+            for i in $(seq 1 64); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
@@ -1128,7 +1128,7 @@ jobs:
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_delay in 0.2 0.5 0.8 1 1; do
+                for probe_delay in 0.2 0.5 0.8 1 1.2 1.5; do
                   sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -1184,12 +1184,14 @@ jobs:
             return 1
           }
 
-          # Fast pre-warmed Cloudflare HTTP/2 first (no QUIC UDP stall), then auto/quic & backup failover across 2 rounds
-          for round in 1 2; do
+          # Exhaust rock-solid Cloudflare tunnels across 2 rounds first; use localhost.run ONLY as last resort on round 3
+          for round in 1 2 3; do
             if [ "$round" -eq 1 ]; then
-              try_cloudflare "http2" 1 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || try_localhost_run || true
+              try_cloudflare "http2" 1 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || true
+            elif [ "$round" -eq 2 ]; then
+              try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || true
             else
-              try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || try_localhost_run || true
+              try_cloudflare "http2" 0 || try_localhost_run || true
             fi
             if [ "$TUNNEL_READY" -eq 1 ]; then
               break
