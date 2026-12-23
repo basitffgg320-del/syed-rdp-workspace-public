@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cloud-desktop:
-    name: Cloud Desktop (Loop ${{ matrix.loop }}/3)
+    name: Cloud Desktop (Loop ${{ matrix.loop }}/5)
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        loop: [1, 2, 3]
+        loop: [1, 2, 3, 4, 5]
 
     steps:
       - name: Checkout Workspace Assets
@@ -1212,17 +1212,17 @@ jobs:
           payload = {
               "viewerHost": sys.argv[1],
               "vncSecret": sys.argv[2],
-              "duration": "15 Hours",
+              "duration": "24 Hours",
               "loop": loop_num,
-              "totalLoops": 3,
-              "loopDurationHours": 5,
+              "totalLoops": 5,
+              "loopDurationHours": 4 if loop_num == 5 else 5,
               "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
           }
           with open("connection-details.json", "w", encoding="utf-8") as f:
               json.dump(payload, f)
           PYEOF
 
-          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/3)."
+          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/5)."
 
       - name: Publish Live Viewer Session
         if: steps.desktop.outcome == 'success'
@@ -1232,18 +1232,23 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Keep Live Desktop Active (5-Hour Loop, 15 Hours Total)
+      - name: Keep Live Desktop Active (4x5h + 1x4h Loops, 24 Hours Total)
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
         run: |
-          LOOP_SEC=18000
-          LOOP_HOURS=5
+          if [ "${LOOP_INDEX}" -eq 5 ]; then
+            LOOP_SEC=14400
+            LOOP_HOURS=4
+          else
+            LOOP_SEC=18000
+            LOOP_HOURS=5
+          fi
           END_TS=$(( $(date +%s) + LOOP_SEC ))
           LAST_BEAT=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
-          echo "Starting Loop ${LOOP_INDEX}/3 (5 hours active)..."
+          echo "Starting Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours active)..."
 
           pid_alive() {
             local pf="$1"
@@ -1269,7 +1274,7 @@ jobs:
             NOW_TS=$(date +%s)
             if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
               LAST_BEAT=$NOW_TS
-              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/3 alive — $((END_TS - NOW_TS))s remaining"
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/5 alive — $((END_TS - NOW_TS))s remaining"
             fi
 
             # Heal TigerVNC if Xvnc ever exited unexpectedly
@@ -1313,5 +1318,5 @@ jobs:
           stop_pid_file /tmp/syed-bridge.pid
           pulseaudio --kill 2>/dev/null || true
           vncserver -kill :1 2>/dev/null || true
-          echo "Loop ${LOOP_INDEX}/3 (5 hours) ended cleanly."
+          echo "Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours) ended cleanly."
           exit 0
