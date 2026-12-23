@@ -972,47 +972,11 @@ jobs:
             exit 1
           fi
 
-          # Fast public TLS WebSocket + bidirectional binary RFB handshake probe
-          # Uses Cloudflare/Google DNS-over-HTTPS so GitHub runner negative DNS caching (NXDOMAIN) NEVER falsely rejects live trycloudflare.com tunnels!
+          # Fast public TLS WebSocket + bidirectional binary RFB handshake probe (preserves TCP leftover bytes & verifies client->server->TigerVNC binary framing)
           cat << 'PYWSS' > /tmp/probe_wss_rfb.py
-          import base64, json, os, socket, ssl, struct, sys, urllib.parse, urllib.request
+          import base64, os, socket, ssl, struct, sys
 
           host = sys.argv[1].strip()
-
-          def resolve_ipv4_candidates(hostname: str):
-              ips = []
-              seen = set()
-              qname = urllib.parse.quote(hostname)
-              for doh_url in (
-                  f"https://1.1.1.1/dns-query?name={qname}&type=A",
-                  f"https://dns.google/resolve?name={qname}&type=A",
-              ):
-                  try:
-                      req = urllib.request.Request(
-                          doh_url,
-                          headers={"Accept": "application/dns-json", "User-Agent": "syed-rdp-probe/1.0"},
-                      )
-                      with urllib.request.urlopen(req, timeout=3) as resp:
-                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                      for ans in data.get("Answer") or []:
-                          if ans.get("type") == 1:
-                              ip = str(ans.get("data") or "").strip()
-                              if ip and ip not in seen:
-                                  seen.add(ip)
-                                  ips.append(ip)
-                      if ips:
-                          return ips
-                  except Exception:
-                      pass
-              try:
-                  for info in socket.getaddrinfo(hostname, 443, socket.AF_INET, socket.SOCK_STREAM):
-                      ip = info[4][0]
-                      if ip and ip not in seen:
-                          seen.add(ip)
-                          ips.append(ip)
-              except Exception:
-                  pass
-              return ips
 
           def read_exact(sock, buf: bytearray, n: int) -> bytes:
               while len(buf) < n:
@@ -1044,80 +1008,63 @@ jobs:
               masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
               sock.sendall(hdr + mask + masked)
 
-          def probe_ip(ip: str):
+          try:
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((ip, 443), timeout=6)
+              raw = socket.create_connection((host, 443), timeout=4)
               tls = ctx.wrap_socket(raw, server_hostname=host)
-              try:
-                  tls.settimeout(6)
-                  key = base64.b64encode(os.urandom(16)).decode("ascii")
-                  req = (
-                      "GET / HTTP/1.1\r\n"
-                      f"Host: {host}\r\n"
-                      "Upgrade: websocket\r\n"
-                      "Connection: Upgrade\r\n"
-                      f"Sec-WebSocket-Key: {key}\r\n"
-                      "Sec-WebSocket-Version: 13\r\n"
-                      "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n"
-                  ).encode("ascii")
-                  tls.sendall(req)
-                  buf = bytearray()
-                  while b"\r\n\r\n" not in buf:
-                      c = tls.recv(1024)
-                      if not c:
-                          raise RuntimeError("No HTTP response")
-                      buf.extend(c)
-                  sep = buf.index(b"\r\n\r\n")
-                  headers = bytes(buf[:sep])
-                  del buf[:sep + 4]
-                  status_line = headers.split(b"\r\n", 1)[0]
-                  if b"101 " not in status_line:
-                      raise RuntimeError(f"Upgrade failed: {status_line!r}")
-                  banner = b""
-                  while len(banner) < 12:
-                      op, payload = ws_read_frame(tls, buf)
-                      if op == 0x9:
-                          ws_send_masked(tls, 0xA, payload)
-                          continue
-                      if op == 0x8:
-                          raise RuntimeError("Closed before RFB banner")
-                      banner += payload
-                  if not banner.startswith(b"RFB "):
-                      raise RuntimeError(f"Bad RFB banner: {banner!r}")
-                  # Verify bidirectional binary framing back to TigerVNC
-                  ws_send_masked(tls, 0x2, b"RFB 003.008\n")
-                  sec = b""
-                  while len(sec) < 2:
-                      op, payload = ws_read_frame(tls, buf)
-                      if op == 0x9:
-                          ws_send_masked(tls, 0xA, payload)
-                          continue
-                      if op == 0x8:
-                          raise RuntimeError("Closed before security types")
-                      sec += payload
-                  if sec[0] < 1:
-                      raise RuntimeError(f"Empty RFB security types: {sec!r}")
-              finally:
-                  try:
-                      tls.close()
-                  except Exception:
-                      pass
-
-          ips = resolve_ipv4_candidates(host)
-          if not ips:
-              print(f"WSS probe failed for {host}: DNS unresolved via DoH and system resolver", file=sys.stderr)
+              tls.settimeout(4)
+              key = base64.b64encode(os.urandom(16)).decode("ascii")
+              req = (
+                  "GET / HTTP/1.1\r\n"
+                  f"Host: {host}\r\n"
+                  "Upgrade: websocket\r\n"
+                  "Connection: Upgrade\r\n"
+                  f"Sec-WebSocket-Key: {key}\r\n"
+                  "Sec-WebSocket-Version: 13\r\n"
+                  "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n"
+              ).encode("ascii")
+              tls.sendall(req)
+              buf = bytearray()
+              while b"\r\n\r\n" not in buf:
+                  c = tls.recv(1024)
+                  if not c:
+                      raise RuntimeError("No HTTP response")
+                  buf.extend(c)
+              sep = buf.index(b"\r\n\r\n")
+              headers = bytes(buf[:sep])
+              del buf[:sep + 4]
+              status_line = headers.split(b"\r\n", 1)[0]
+              if b"101 " not in status_line:
+                  raise RuntimeError(f"Upgrade failed: {status_line!r}")
+              banner = b""
+              while len(banner) < 12:
+                  op, payload = ws_read_frame(tls, buf)
+                  if op == 0x9:
+                      ws_send_masked(tls, 0xA, payload)
+                      continue
+                  if op == 0x8:
+                      raise RuntimeError("Closed before RFB banner")
+                  banner += payload
+              if not banner.startswith(b"RFB "):
+                  raise RuntimeError(f"Bad RFB banner: {banner!r}")
+              # Verify bidirectional binary framing back to TigerVNC
+              ws_send_masked(tls, 0x2, b"RFB 003.008\n")
+              sec = b""
+              while len(sec) < 2:
+                  op, payload = ws_read_frame(tls, buf)
+                  if op == 0x9:
+                      ws_send_masked(tls, 0xA, payload)
+                      continue
+                  if op == 0x8:
+                      raise RuntimeError("Closed before security types")
+                  sec += payload
+              tls.close()
+              if sec[0] < 1:
+                  raise RuntimeError(f"Empty RFB security types: {sec!r}")
+              sys.exit(0)
+          except Exception as exc:
+              print(f"WSS probe failed for {host}: {exc}", file=sys.stderr)
               sys.exit(1)
-
-          last_exc = None
-          for ip in ips[:3]:
-              try:
-                  probe_ip(ip)
-                  sys.exit(0)
-              except Exception as exc:
-                  last_exc = exc
-
-          print(f"WSS probe failed for {host}: {last_exc}", file=sys.stderr)
-          sys.exit(1)
           PYWSS
 
           # Fast, WebSocket-verified tunnel allocation with PID tracking and multi-round retries so Loop 1 & Loop 2 never die early
@@ -1170,18 +1117,18 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 64); do
+            for i in $(seq 1 36); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
                 break
               fi
-              candidate=$(grep -oE 'https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | sed 's|^https://||' | grep -vE '^(api|www|update|metrics|dash|developers)\.' | grep -E '^[a-z0-9][a-z0-9-]{6,}\.trycloudflare\.com$' | head -n 1 || true)
+              candidate=$(grep -oE '[a-z0-9-]+\.trycloudflare\.com' /tmp/tunnel.log 2>/dev/null | head -n 1 || true)
               if grep -q "Registered tunnel connection" /tmp/tunnel.log 2>/dev/null; then
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_delay in 1.0 1.2 1.5 2.0 2.5; do
+                for probe_delay in 0.2 0.5 0.8 1 1; do
                   sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -1237,14 +1184,12 @@ jobs:
             return 1
           }
 
-          # Exhaust rock-solid Cloudflare tunnels across 2 rounds first; use localhost.run ONLY as last resort on round 3
-          for round in 1 2 3; do
+          # Fast pre-warmed Cloudflare HTTP/2 first (no QUIC UDP stall), then auto/quic & backup failover across 2 rounds
+          for round in 1 2; do
             if [ "$round" -eq 1 ]; then
-              try_cloudflare "http2" 1 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || true
-            elif [ "$round" -eq 2 ]; then
-              try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || true
+              try_cloudflare "http2" 1 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || try_localhost_run || true
             else
-              try_cloudflare "http2" 0 || try_localhost_run || true
+              try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || try_localhost_run || true
             fi
             if [ "$TUNNEL_READY" -eq 1 ]; then
               break
