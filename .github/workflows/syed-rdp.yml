@@ -39,7 +39,7 @@ jobs:
 
           # Disable slow man-db, needrestart, translation downloads & dpkg fsync on ephemeral runner
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections 2>/dev/null || true
-          APT_OPTS="-o Acquire::Languages=none -o Acquire::Queue-Mode=access -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+          APT_OPTS="-o Acquire::Languages=none -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
           PKGS="xfce4 xfce4-settings xfce4-terminal thunar dbus-x11 shared-mime-info libgdk-pixbuf2.0-bin librsvg2-common xfonts-base x11-xserver-utils tigervnc-standalone-server tigervnc-tools feh wmctrl pulseaudio pulseaudio-utils fonts-liberation fonts-dejavu-core adwaita-icon-theme gnome-themes-extra"
 
           install_stack() {
@@ -853,6 +853,11 @@ jobs:
           vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" || \
             (vncserver -kill :1 2>/dev/null || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1; vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup")
 
+          # Start unified pure-Python VNC+Audio WebSocket bridge on 127.0.0.1:6080 in parallel while XFCE/TigerVNC finish booting
+          setsid nohup python3 "$HOME/.vnc/syed-ws-bridge.py" < /dev/null > /tmp/ws-bridge.log 2>&1 &
+          echo $! > /tmp/syed-bridge.pid
+          disown 2>/dev/null || true
+
           # Wait rapidly until xfdesktop + xfce4-panel are running AND TigerVNC :5901 is accepting RFB
           for i in $(seq 1 40); do
             if pgrep -u "$USER" -x xfdesktop >/dev/null 2>&1 && pgrep -u "$USER" -x xfce4-panel >/dev/null 2>&1; then
@@ -873,15 +878,10 @@ jobs:
             fi
           fi
 
-          # Start unified pure-Python VNC+Audio WebSocket bridge on 127.0.0.1:6080 and verify live local RFB framing
-          setsid nohup python3 "$HOME/.vnc/syed-ws-bridge.py" < /dev/null > /tmp/ws-bridge.log 2>&1 &
-          echo $! > /tmp/syed-bridge.pid
-          disown 2>/dev/null || true
+          # Verify live local WS->RFB framing immediately
           LOCAL_BRIDGE_OK=0
           for bridge_try in 1 2 3 4 5 6 7 8; do
-            if [ "$bridge_try" -eq 1 ]; then
-              sleep 0.15
-            else
+            if [ "$bridge_try" -gt 1 ]; then
               sleep 0.25
             fi
             if python3 - << 'PYTEST'
