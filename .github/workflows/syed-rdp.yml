@@ -195,6 +195,72 @@ jobs:
           </svg>
           EOF
 
+          cat << 'EOF' > "$WIN_ICON_DIR/syed-win11-recycle-full.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+            <defs>
+              <linearGradient id="binBodyF" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#E6F3FF" stop-opacity="0.96"/>
+                <stop offset="100%" stop-color="#B0D7F8" stop-opacity="0.93"/>
+              </linearGradient>
+              <linearGradient id="binRimF" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="100%" stop-color="#C8E1F6"/>
+              </linearGradient>
+              <linearGradient id="paperG" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#FFFFFF"/>
+                <stop offset="100%" stop-color="#E2E8F0"/>
+              </linearGradient>
+            </defs>
+            <!-- Crumpled paper sheets sticking out inside full Recycle Bin -->
+            <path d="M14.5 15 L12.8 7.6 L19.8 5.2 L23.5 11.4 L17.6 16.4 Z" fill="url(#paperG)" stroke="#94A3B8" stroke-width="1.1" stroke-linejoin="round"/>
+            <path d="M22.2 13.8 L24.8 4.4 L33.6 7.4 L32.2 16.2 Z" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.1" stroke-linejoin="round"/>
+            <path d="M18.6 14.8 L21.4 8.2 L28.4 9.8 L26.2 16.6 Z" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.0" stroke-linejoin="round"/>
+            <path d="M15.4 9.8 L19.6 8.6 M25.8 8.0 L30.6 9.5 M21.8 11.2 L26.0 12.0" stroke="#94A3B8" stroke-width="0.9" stroke-linecap="round" opacity="0.65"/>
+            <!-- Back rim -->
+            <ellipse cx="24" cy="13.2" rx="13.5" ry="4.0" fill="#CFE6FA" stroke="#7FB4E0" stroke-width="1.4"/>
+            <!-- Translucent paper visible through front glass -->
+            <path d="M15.6 16.5 L22.5 15.0 L21.0 24.5 L15.2 22.8 Z" fill="#FFFFFF" opacity="0.62"/>
+            <path d="M25.0 15.6 L32.6 16.8 L31.2 26.2 L25.6 24.0 Z" fill="#F1F5F9" opacity="0.58"/>
+            <!-- Front frosted glass body -->
+            <path d="M12 14h24l-2.4 27.6a3.5 3.5 0 0 1-3.5 3.2H17.9a3.5 3.5 0 0 1-3.5-3.2L12 14z" fill="url(#binBodyF)" fill-opacity="0.82" stroke="#7FB4E0" stroke-width="1.6"/>
+            <path d="M10.5 13.8a13.5 4.0 0 0 0 27 0" fill="none" stroke="url(#binRimF)" stroke-width="2.1"/>
+            <path d="M10.5 13.8a13.5 4.0 0 0 0 27 0" fill="none" stroke="#7FB4E0" stroke-width="1.3"/>
+            <g fill="none" stroke="#0078D4" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21.2 23.6L24 19.0l2.8 4.6"/>
+              <path d="M28.6 26.6l2.5 4.4-5.1 0.4"/>
+              <path d="M19.8 31.4l-3.2-0.1 2.2-4.7"/>
+            </g>
+            <path d="M17.5 18.8l0.8 21.4M30.5 18.8l-0.8 21.4" stroke="#FFFFFF" stroke-width="1.2" opacity="0.55" stroke-linecap="round"/>
+          </svg>
+          EOF
+
+          cat << 'EOF' > "$WIN_ICON_DIR/syed-win11-thispc.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+            <defs>
+              <linearGradient id="pcScreen" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#38BDF8"/>
+                <stop offset="52%" stop-color="#0284C7"/>
+                <stop offset="100%" stop-color="#0369A1"/>
+              </linearGradient>
+              <linearGradient id="pcStand" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#E2E8F0"/>
+                <stop offset="100%" stop-color="#94A3B8"/>
+              </linearGradient>
+            </defs>
+            <!-- Stand & base -->
+            <rect x="20.5" y="34" width="7" height="6.2" rx="1" fill="url(#pcStand)"/>
+            <rect x="13.5" y="39.5" width="21" height="3.2" rx="1.6" fill="url(#pcStand)" stroke="#64748B" stroke-width="0.9"/>
+            <!-- Monitor bezel -->
+            <rect x="4" y="7" width="40" height="27.5" rx="3" fill="#1E293B" stroke="#475569" stroke-width="1.2"/>
+            <!-- Windows-11 blue desktop screen -->
+            <rect x="6.4" y="9.4" width="35.2" height="22.7" rx="1.4" fill="url(#pcScreen)"/>
+            <!-- Soft wave highlight -->
+            <path d="M6.4 25.5 Q18 16.5 29 22.8 T41.6 19.2 L41.6 32.1 L6.4 32.1 Z" fill="#FFFFFF" opacity="0.24"/>
+            <path d="M6.4 28.8 Q20 21.5 31 26.8 T41.6 24.4 L41.6 32.1 L6.4 32.1 Z" fill="#0EA5E9" opacity="0.38"/>
+            <rect x="18" y="30.2" width="12" height="1.2" rx="0.6" fill="#E0F2FE" opacity="0.85"/>
+          </svg>
+          EOF
+
           # Generate crisp animated Windows-11 white arrow + glowing blue spinner ring Xcursor theme (left_ptr, left_ptr_watch, watch)
           python3 - "$HOME/.icons/SYED-Win11-Cursor" << 'PYCURSOR'
           import math, os, struct, sys
@@ -1261,7 +1327,7 @@ jobs:
             rc_body+="[xfdesktop-version-4.10.3+-rcfile_format]"$'\n'
             rc_body+="4.10.3+=true"$'\n\n'
             local row=0
-            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
+            for icon_name in "This PC.desktop" "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
               if [ -f "$HOME/Desktop/${icon_name}" ]; then
                 rc_body+="[$HOME/Desktop/${icon_name}]"$'\n'
                 rc_body+="row=${row}"$'\n'
@@ -1288,13 +1354,35 @@ jobs:
             printf "%s" "$rc_body" > "$rc_dir/icons.screen.latest.rc"
           }
 
+          LAST_TRASH_STATE=""
+          sync_recycle_bin_icon() {
+            local desk_rb="$HOME/Desktop/Recycle Bin.desktop"
+            [ -f "$desk_rb" ] || return 0
+            local trash_dir="$HOME/.local/share/Trash/files"
+            local cur_state="empty"
+            if [ -d "$trash_dir" ] && [ -n "$(ls -A "$trash_dir" 2>/dev/null | head -n 1)" ]; then
+              cur_state="full"
+            fi
+            local target_icon="$HOME/.local/share/icons/syed-win11-recycle.svg"
+            if [ "$cur_state" = "full" ]; then
+              target_icon="$HOME/.local/share/icons/syed-win11-recycle-full.svg"
+            fi
+            if [ "$cur_state" != "$LAST_TRASH_STATE" ] || ! grep -qF "Icon=${target_icon}" "$desk_rb" 2>/dev/null; then
+              LAST_TRASH_STATE="$cur_state"
+              sed -i "s|^Icon=.*|Icon=${target_icon}|" "$desk_rb" 2>/dev/null || true
+              trust_desktop_icon "$desk_rb"
+              touch "$desk_rb" 2>/dev/null || true
+            fi
+          }
+
           apply_once() {
             ensure_dbus
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
 
             rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop" 2>/dev/null || true
-            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
+            sync_recycle_bin_icon
+            for icon_name in "This PC.desktop" "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
               trust_desktop_icon "$HOME/Desktop/${icon_name}"
             done
 
@@ -1405,6 +1493,7 @@ jobs:
               fi
               TICK=$((TICK + 1))
               if [ $((TICK % 6)) -eq 0 ]; then
+                sync_recycle_bin_icon
                 SCR_W=$(printf "%s" "$CUR_RES" | cut -dx -f1)
                 if command -v wmctrl >/dev/null 2>&1 && [ -n "$SCR_W" ] && [ "$SCR_W" -gt 300 ] 2>/dev/null; then
                   wmctrl -lG 2>/dev/null | while read -r wid desk wx wy ww wh host title; do
@@ -1470,8 +1559,267 @@ jobs:
           EOF
           chmod +x "$HOME/.vnc/xstartup"
 
-          # Create ONLY the 4 requested clickable Desktop shortcuts in EXACT order: Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge
+          # Real Windows-11 style "This PC" app showing LIVE Windows (C:) and Temporary Storage (D:) disk stats
+          cat << 'PYTHISPC' > "$HOME/.local/bin/syed-this-pc"
+          #!/usr/bin/env python3
+          import os, shutil, subprocess, sys
+
+          try:
+              import gi
+              gi.require_version("Gtk", "3.0")
+              from gi.repository import Gtk, GdkPixbuf
+          except Exception:
+              os.execvp("thunar", ["thunar", os.path.expanduser("~")])
+
+          HOME = os.path.expanduser("~")
+          ICON_DIR = os.path.join(HOME, ".local", "share", "icons")
+
+          CSS = b"""
+          window.thispc { background-color: #f4f7fc; color: #0f172a; }
+          .thispc-header { background-color: #eef3fb; border-bottom: 1px solid #d7e0ec; padding: 8px 12px; }
+          .thispc-addr { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 10px; color: #0f172a; font-weight: 600; }
+          .thispc-sidebar { background-color: #f3f6fb; border-right: 1px solid #dce4ef; padding: 8px 6px; }
+          .thispc-sidebtn { background: transparent; border: none; border-radius: 6px; padding: 6px 10px; color: #1e293b; font-size: 12.5px; }
+          .thispc-sidebtn:hover { background-color: rgba(15, 23, 42, 0.06); }
+          .thispc-sidebtn.active { background-color: #dcebfa; color: #0f172a; font-weight: 700; }
+          .thispc-main { background-color: #ffffff; padding: 14px 18px; }
+          .thispc-sec { font-weight: 700; font-size: 13px; color: #0f172a; }
+          .thispc-card { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
+          .thispc-card:hover { background-color: #eef6ff; border-color: #93c5fd; }
+          .thispc-title { font-weight: 600; font-size: 12.5px; color: #0f172a; }
+          .thispc-sub { font-size: 11px; color: #475569; }
+          progressbar trough { min-height: 11px; border-radius: 3px; background-color: #e2e8f0; border: 1px solid #cbd5e1; }
+          progressbar progress { min-height: 9px; border-radius: 2px; background-color: #0078d4; }
+          progressbar.warn progress { background-color: #e81123; }
+          .thispc-status { background-color: #f3f6fb; border-top: 1px solid #dce4ef; padding: 4px 12px; font-size: 11px; color: #475569; }
+          """
+
+          def fmt_gb(num_bytes):
+              return "{:.1f} GB".format(num_bytes / (1024 ** 3))
+
+          def open_in_thunar(target):
+              env = os.environ.copy()
+              env.setdefault("PULSE_SERVER", "unix:/tmp/pulse-syed.sock")
+              subprocess.Popen(["thunar", target], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+          def get_drives():
+              drives = []
+              # Windows (C:) -> real root disk
+              try:
+                  u = shutil.disk_usage("/")
+                  drives.append(("Windows (C:)", HOME, "/", u.total, u.used, u.free, "system"))
+              except Exception:
+                  pass
+              # Temporary Storage (D:) -> real /mnt if distinct mount on runner, else /tmp
+              d_path = "/mnt"
+              try:
+                  if not (os.path.isdir("/mnt") and os.path.ismount("/mnt")):
+                      d_path = "/tmp"
+                  u2 = shutil.disk_usage(d_path)
+                  if os.path.realpath(d_path) != "/" and (d_path != "/tmp" or os.path.ismount("/tmp")):
+                      drives.append(("Temporary Storage (D:)", d_path, d_path, u2.total, u2.used, u2.free, "temp"))
+                  else:
+                      # Still expose real storage directory (D:) so both C: and D: are usable & live
+                      drives.append(("Temporary Storage (D:)", d_path, d_path, u2.total, u2.used, u2.free, "temp"))
+              except Exception:
+                  pass
+              return drives
+
+          class ThisPCWindow(Gtk.Window):
+              def __init__(self):
+                  super().__init__(title="This PC")
+                  self.set_default_size(680, 420)
+                  self.set_position(Gtk.WindowPosition.CENTER)
+                  self.get_style_context().add_class("thispc")
+                  icon_path = os.path.join(ICON_DIR, "syed-win11-thispc.svg")
+                  if os.path.isfile(icon_path):
+                      try:
+                          self.set_icon_from_file(icon_path)
+                      except Exception:
+                          pass
+
+                  prov = Gtk.CssProvider()
+                  prov.load_from_data(CSS)
+                  Gtk.StyleContext.add_provider_for_screen(self.get_screen(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+                  outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+                  self.add(outer)
+
+                  # Header / address bar
+                  hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                  hdr.get_style_context().add_class("thispc-header")
+                  btn_home = Gtk.Button(label="Home")
+                  btn_home.connect("clicked", lambda *_: open_in_thunar(HOME))
+                  hdr.pack_start(btn_home, False, False, 0)
+                  addr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                  addr.get_style_context().add_class("thispc-addr")
+                  addr_lbl = Gtk.Label(label="This PC")
+                  addr_lbl.set_xalign(0.0)
+                  addr.pack_start(addr_lbl, True, True, 0)
+                  hdr.pack_start(addr, True, True, 0)
+                  btn_ref = Gtk.Button(label="Refresh")
+                  btn_ref.connect("clicked", lambda *_: self.populate_drives())
+                  hdr.pack_end(btn_ref, False, False, 0)
+                  outer.pack_start(hdr, False, False, 0)
+
+                  # Body: sidebar + drives grid
+                  body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+                  outer.pack_start(body, True, True, 0)
+
+                  sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                  sidebar.set_size_request(148, -1)
+                  sidebar.get_style_context().add_class("thispc-sidebar")
+                  side_items = [
+                      ("Home", HOME, False),
+                      ("Desktop", os.path.join(HOME, "Desktop"), False),
+                      ("Downloads", os.path.join(HOME, "Downloads"), False),
+                      ("Documents", os.path.join(HOME, "Documents"), False),
+                      ("Pictures", os.path.join(HOME, "Pictures"), False),
+                      ("Music", os.path.join(HOME, "Music"), False),
+                      ("Videos", os.path.join(HOME, "Videos"), False),
+                      ("This PC", None, True),
+                      ("Recycle Bin", "trash:///", False),
+                  ]
+                  for label, target, active in side_items:
+                      b = Gtk.Button()
+                      b.get_style_context().add_class("thispc-sidebtn")
+                      if active:
+                          b.get_style_context().add_class("active")
+                      lbl = Gtk.Label(label=label)
+                      lbl.set_xalign(0.0)
+                      b.add(lbl)
+                      if target:
+                          b.connect("clicked", lambda _w, t=target: open_in_thunar(t))
+                      sidebar.pack_start(b, False, False, 0)
+                  body.pack_start(sidebar, False, False, 0)
+
+                  main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+                  main.get_style_context().add_class("thispc-main")
+                  sec_lbl = Gtk.Label(label="Devices and drives")
+                  sec_lbl.set_xalign(0.0)
+                  sec_lbl.get_style_context().add_class("thispc-sec")
+                  main.pack_start(sec_lbl, False, False, 0)
+
+                  self.drives_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+                  main.pack_start(self.drives_box, False, False, 0)
+
+                  # Quick User Folders row below drives
+                  sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                  main.pack_start(sep, False, False, 6)
+                  fld_lbl = Gtk.Label(label="Folders")
+                  fld_lbl.set_xalign(0.0)
+                  fld_lbl.get_style_context().add_class("thispc-sec")
+                  main.pack_start(fld_lbl, False, False, 0)
+
+                  fld_grid = Gtk.FlowBox()
+                  fld_grid.set_selection_mode(Gtk.SelectionMode.NONE)
+                  fld_grid.set_max_children_per_line(3)
+                  fld_grid.set_column_spacing(8)
+                  fld_grid.set_row_spacing(8)
+                  for name in ("Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"):
+                      fp = os.path.join(HOME, name)
+                      fb = Gtk.Button()
+                      fb.get_style_context().add_class("thispc-card")
+                      fh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                      fi = Gtk.Image.new_from_icon_name("folder", Gtk.IconSize.DND)
+                      fh.pack_start(fi, False, False, 0)
+                      fl = Gtk.Label(label=name)
+                      fl.get_style_context().add_class("thispc-title")
+                      fh.pack_start(fl, False, False, 0)
+                      fb.add(fh)
+                      fb.connect("clicked", lambda _w, p=fp: open_in_thunar(p))
+                      fld_grid.add(fb)
+                  main.pack_start(fld_grid, False, False, 0)
+
+                  body.pack_start(main, True, True, 0)
+
+                  self.status_lbl = Gtk.Label(label="")
+                  self.status_lbl.set_xalign(0.0)
+                  self.status_lbl.get_style_context().add_class("thispc-status")
+                  outer.pack_end(self.status_lbl, False, False, 0)
+
+                  self.populate_drives()
+                  self.show_all()
+
+              def populate_drives(self):
+                  for ch in self.drives_box.get_children():
+                      self.drives_box.remove(ch)
+                  drives = get_drives()
+                  for title, open_target, _mount, total, used, free, _kind in drives:
+                      btn = Gtk.Button()
+                      btn.get_style_context().add_class("thispc-card")
+                      row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                      ico = Gtk.Image.new_from_icon_name("drive-harddisk", Gtk.IconSize.DIALOG)
+                      row.pack_start(ico, False, False, 0)
+
+                      col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                      t_lbl = Gtk.Label(label=title)
+                      t_lbl.set_xalign(0.0)
+                      t_lbl.get_style_context().add_class("thispc-title")
+                      col.pack_start(t_lbl, False, False, 0)
+
+                      frac = (used / total) if total > 0 else 0.0
+                      pb = Gtk.ProgressBar()
+                      pb.set_fraction(max(0.0, min(1.0, frac)))
+                      pb.set_size_request(240, -1)
+                      if frac >= 0.9:
+                          pb.get_style_context().add_class("warn")
+                      col.pack_start(pb, False, False, 0)
+
+                      s_lbl = Gtk.Label(label="{} free of {}".format(fmt_gb(free), fmt_gb(total)))
+                      s_lbl.set_xalign(0.0)
+                      s_lbl.get_style_context().add_class("thispc-sub")
+                      col.pack_start(s_lbl, False, False, 0)
+
+                      row.pack_start(col, True, True, 0)
+                      btn.add(row)
+                      btn.connect("clicked", lambda _w, t=open_target: open_in_thunar(t))
+                      self.drives_box.pack_start(btn, False, False, 0)
+                  self.status_lbl.set_text("{} items".format(len(drives)))
+                  self.drives_box.show_all()
+
+          win = ThisPCWindow()
+          win.connect("destroy", Gtk.main_quit)
+          Gtk.main()
+          PYTHISPC
+          chmod +x "$HOME/.local/bin/syed-this-pc"
+
+          # Add real bookmarks to Thunar sidebar matching the video
+          mkdir -p "$HOME/.config/gtk-3.0"
+          {
+            echo "file://$HOME/Desktop Desktop"
+            echo "file://$HOME/Downloads Downloads"
+            echo "file://$HOME/Documents Documents"
+            echo "file://$HOME/Pictures Pictures"
+            echo "file://$HOME/Music Music"
+            echo "file://$HOME/Videos Videos"
+            [ -d /mnt ] && echo "file:///mnt Temporary%20Storage%20(D:)" || echo "file:///tmp Temporary%20Storage%20(D:)"
+          } > "$HOME/.config/gtk-3.0/bookmarks"
+
+          # Create ONLY the 5 requested clickable Desktop shortcuts in EXACT order: This PC -> Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge
           rm -f "$HOME/.local/share/applications/syed-chrome.desktop" "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
+          cat << EOF > "$HOME/Desktop/This PC.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=This PC
+          Comment=Shows drives and folders on this PC
+          Exec=$LAUNCH_BIN $HOME/.local/bin/syed-this-pc
+          Icon=$WIN_ICON_DIR/syed-win11-thispc.svg
+          Terminal=false
+          StartupNotify=true
+          Categories=System;FileManager;
+          Actions=WindowsC;TempD;
+
+          [Desktop Action WindowsC]
+          Name=Open Windows (C:)
+          Exec=sh -c 'exec thunar "$HOME"'
+
+          [Desktop Action TempD]
+          Name=Open Temporary Storage (D:)
+          Exec=sh -c 'if [ -d /mnt ]; then exec thunar /mnt; else exec thunar /tmp; fi'
+          EOF
+
           cat << EOF > "$HOME/Desktop/Recycle Bin.desktop"
           [Desktop Entry]
           Version=1.0
@@ -1483,6 +1831,11 @@ jobs:
           Terminal=false
           StartupNotify=true
           Categories=System;Utility;
+          Actions=EmptyTrash;
+
+          [Desktop Action EmptyTrash]
+          Name=Empty Recycle Bin
+          Exec=sh -c 'rm -rf "$HOME/.local/share/Trash/files/"* "$HOME/.local/share/Trash/files/".[!.]* "$HOME/.local/share/Trash/info/"* "$HOME/.local/share/Trash/info/".[!.]* 2>/dev/null || true'
           EOF
 
           # Create tiny Windows-11 shortcut arrow badge (↗) SVG wrapper over real system browser icons (Desktop shortcuts only)
@@ -1647,19 +2000,19 @@ jobs:
           fi
 
           rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
-          # Stagger timestamps so even fallback auto-placement puts Recycle Bin at row 0 -> Firefox -> Google Chrome -> Microsoft Edge
-          for _f in "Microsoft Edge.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop"; do
+          # Stagger timestamps so even fallback auto-placement puts This PC at row 0 -> Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge
+          for _f in "Microsoft Edge.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop" "This PC.desktop"; do
             [ -f "$HOME/Desktop/${_f}" ] && touch "$HOME/Desktop/${_f}" && sleep 0.05
           done
 
           chmod 755 "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
-          # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts (exact 4 icons top-to-bottom)
+          # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts (exact 5 icons top-to-bottom)
           mkdir -p "$HOME/.config/xfce4/desktop"
           {
             printf "[xfdesktop-version-4.10.3+-rcfile_format]\n4.10.3+=true\n\n"
             _row=0
-            for _icon in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
+            for _icon in "This PC.desktop" "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
               if [ -f "$HOME/Desktop/${_icon}" ]; then
                 printf "[%s]\nrow=%d\ncol=0\n\n" "$HOME/Desktop/${_icon}" "$_row"
                 _row=$((_row + 1))
