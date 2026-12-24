@@ -131,17 +131,21 @@ jobs:
             ICON_THEME="Papirus-Dark"
           fi
 
-          # Modern dark GTK & crisp font settings
+          # Modern dark GTK & crisp font/icon settings (zero extra apt downloads, zero CPU lag)
           cat << EOF > "$XFCONF_DIR/xsettings.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xsettings" version="1.0">
             <property name="Net" type="empty">
               <property name="ThemeName" type="string" value="$THEME_NAME"/>
               <property name="IconThemeName" type="string" value="$ICON_THEME"/>
+              <property name="EnableEventSounds" type="bool" value="false"/>
             </property>
             <property name="Gtk" type="empty">
               <property name="FontName" type="string" value="Liberation Sans 10"/>
               <property name="CursorThemeSize" type="int" value="24"/>
+              <property name="ButtonImages" type="bool" value="true"/>
+              <property name="MenuImages" type="bool" value="true"/>
+              <property name="DecorationLayout" type="string" value="menu:minimize,maximize,close"/>
             </property>
             <property name="Xft" type="empty">
               <property name="DPI" type="int" value="96"/>
@@ -153,7 +157,7 @@ jobs:
           </channel>
           EOF
 
-          # Enforce authentic sleek dark GTK3 theme & dark bottom taskbar CSS across all desktop sessions
+          # Modern Windows-11 inspired obsidian-emerald styling (matches existing SYED wallpaper, works in small preview & Full Screen)
           mkdir -p "$HOME/.config/gtk-3.0"
           cat << EOF > "$HOME/.config/gtk-3.0/settings.ini"
           [Settings]
@@ -161,23 +165,139 @@ jobs:
           gtk-icon-theme-name=$ICON_THEME
           gtk-application-prefer-dark-theme=1
           gtk-font-name=Liberation Sans 10
+          gtk-button-images=1
+          gtk-menu-images=1
+          gtk-cursor-theme-size=24
           EOF
 
           cat << 'EOF' > "$HOME/.config/gtk-3.0/gtk.css"
+          /* Sleek Windows-11 style bottom taskbar matching SYED emerald wallpaper */
           .xfce4-panel, .xfce4-panel.background {
-            background-color: #0d131f;
+            background-color: #0b121c;
+            background-image: linear-gradient(to bottom, #121c2c, #0a1019);
             color: #f1f5f9;
-            border-top: 1px solid #1e293b;
+            border-top: 1px solid rgba(52, 211, 153, 0.24);
+            font-family: "Liberation Sans", sans-serif;
+            font-size: 12px;
           }
-          .xfce4-panel button, .xfce4-panel label {
-            color: #f1f5f9;
+          .xfce4-panel button {
+            color: #e2e8f0;
+            border-radius: 7px;
+            margin: 4px 2px;
+            padding: 0 9px;
+            border: 1px solid transparent;
+            transition: background-color 120ms ease, border-color 120ms ease;
           }
           .xfce4-panel button:hover {
-            background-color: #1e293b;
+            background-color: rgba(255, 255, 255, 0.09);
+            border-color: rgba(148, 163, 184, 0.20);
+            color: #ffffff;
+          }
+          .xfce4-panel .tasklist button:checked,
+          .xfce4-panel button:checked,
+          .xfce4-panel button:active {
+            background-color: rgba(16, 185, 129, 0.16);
+            border-color: rgba(52, 211, 153, 0.32);
+            box-shadow: inset 0 -2px 0 #34d399;
+            color: #ffffff;
+          }
+          .xfce4-panel #applicationsmenu-button,
+          .xfce4-panel #xfce-applicationsmenu-button {
+            font-weight: 700;
+            color: #ecfdf5;
+            background-color: rgba(16, 185, 129, 0.15);
+            border: 1px solid rgba(52, 211, 153, 0.32);
+            border-radius: 8px;
+            margin: 4px 6px 4px 5px;
+            padding: 0 12px;
+          }
+          .xfce4-panel #applicationsmenu-button:hover,
+          .xfce4-panel #xfce-applicationsmenu-button:hover {
+            background-color: rgba(16, 185, 129, 0.28);
+            border-color: rgba(52, 211, 153, 0.56);
+          }
+          .xfce4-panel #clock-button {
+            font-weight: 600;
+            font-size: 11.5px;
+            color: #e2e8f0;
+            padding: 0 10px;
+            margin: 4px 4px;
+            border-radius: 7px;
+          }
+
+          /* Crisp desktop icons with transparent shadow labels & clean hover/select glass pill */
+          XfdesktopIconView.view {
+            background: transparent;
+            color: #f8fafc;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 8px rgba(0, 0, 0, 0.65);
+            font-weight: 600;
+            font-size: 11.5px;
+            -XfdesktopIconView-cell-spacing: 8;
+            -XfdesktopIconView-cell-padding: 6;
+            -XfdesktopIconView-cell-text-width-proportion: 2.2;
+            -XfdesktopIconView-label-alpha: 0;
+          }
+          XfdesktopIconView.view:hover {
+            background-color: rgba(255, 255, 255, 0.11);
+            border-radius: 8px;
+          }
+          XfdesktopIconView.view:selected,
+          XfdesktopIconView.view:active {
+            background-color: rgba(16, 185, 129, 0.28);
+            border: 1px solid rgba(52, 211, 153, 0.56);
+            border-radius: 8px;
+            color: #ffffff;
+          }
+
+          /* Modern rounded Windows-11 style Start & right-click context menus */
+          menu, .menu, .context-menu, .popup {
+            background-color: #0f1724;
+            color: #f1f5f9;
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            border-radius: 10px;
+            padding: 6px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+          }
+          menuitem {
+            border-radius: 6px;
+            padding: 6px 12px;
+            margin: 1px 2px;
+            color: #e2e8f0;
+            font-size: 12.5px;
+          }
+          menuitem:hover {
+            background-color: rgba(16, 185, 129, 0.24);
+            color: #ffffff;
+          }
+          menuitem separator, menu separator {
+            background-color: rgba(148, 163, 184, 0.18);
+            margin: 4px 8px;
+            min-height: 1px;
+          }
+
+          /* Clean tooltips & modern File Manager (Thunar) */
+          tooltip, tooltip.background {
+            background-color: #0f172a;
+            color: #f8fafc;
+            border: 1px solid rgba(52, 211, 153, 0.30);
+            border-radius: 8px;
+            padding: 4px 8px;
+            font-size: 11.5px;
+          }
+          window.thunar, .thunar .view, .thunar treeview {
+            background-color: #0f1724;
+            color: #f1f5f9;
+          }
+          .thunar toolbar, .thunar .sidebar {
+            background-color: #0b121c;
+            border-color: rgba(148, 163, 184, 0.18);
+          }
+          .thunar button {
+            border-radius: 6px;
           }
           EOF
 
-          # Modern dark flat window manager theme (compositing disabled so 60 FPS video never lags)
+          # Modern dark flat window manager theme (compositing disabled so streaming stays ultra-snappy, apps open centered like Windows)
           cat << EOF > "$XFCONF_DIR/xfwm4.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfwm4" version="1.0">
@@ -187,6 +307,9 @@ jobs:
               <property name="use_compositing" type="bool" value="false"/>
               <property name="box_move" type="bool" value="false"/>
               <property name="box_resize" type="bool" value="false"/>
+              <property name="placement_mode" type="string" value="center"/>
+              <property name="placement_ratio" type="int" value="100"/>
+              <property name="double_click_action" type="string" value="maximize"/>
             </property>
           </channel>
           EOF
@@ -266,11 +389,13 @@ jobs:
               </property>
             </property>
             <property name="desktop-icons" type="empty">
-              <property name="icon-size" type="uint" value="44"/>
+              <property name="icon-size" type="uint" value="48"/>
+              <property name="single-click" type="bool" value="false"/>
+              <property name="show-tooltips" type="bool" value="true"/>
               <property name="file-icons" type="empty">
                 <property name="show-home" type="bool" value="false"/>
                 <property name="show-filesystem" type="bool" value="false"/>
-                <property name="show-trash" type="bool" value="false"/>
+                <property name="show-trash" type="bool" value="true"/>
                 <property name="show-removable" type="bool" value="false"/>
               </property>
             </property>
@@ -289,8 +414,8 @@ jobs:
                 <property name="position" type="string" value="p=8;x=0;y=9999"/>
                 <property name="length" type="uint" value="100"/>
                 <property name="position-locked" type="bool" value="true"/>
-                <property name="size" type="uint" value="38"/>
-                <property name="icon-size" type="uint" value="22"/>
+                <property name="size" type="uint" value="42"/>
+                <property name="icon-size" type="uint" value="24"/>
                 <property name="plugin-ids" type="array">
                   <value type="int" value="1"/>
                   <value type="int" value="2"/>
@@ -309,12 +434,15 @@ jobs:
                 <property name="flat-buttons" type="bool" value="true"/>
                 <property name="show-labels" type="bool" value="true"/>
                 <property name="show-handle" type="bool" value="false"/>
+                <property name="middle-click" type="uint" value="1"/>
               </property>
               <property name="plugin-3" type="string" value="separator">
                 <property name="expand" type="bool" value="true"/>
                 <property name="style" type="uint" value="0"/>
               </property>
-              <property name="plugin-4" type="string" value="systray"/>
+              <property name="plugin-4" type="string" value="systray">
+                <property name="square-icons" type="bool" value="true"/>
+              </property>
               <property name="plugin-5" type="string" value="clock">
                 <property name="digital-format" type="string" value="%I:%M %p"/>
               </property>
@@ -415,9 +543,9 @@ jobs:
               if command -v wmctrl >/dev/null 2>&1 && [ -n "$scr_w" ]; then
                 PANEL_WID=$(wmctrl -lG 2>/dev/null | awk '$2 == "-1" && $0 ~ /xfce4-panel/ {print $1; exit}')
                 if [ -n "$PANEL_WID" ]; then
-                  PANEL_Y=$((scr_h - 38))
+                  PANEL_Y=$((scr_h - 42))
                   [ "$PANEL_Y" -lt 0 ] && PANEL_Y=0
-                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},38" 2>/dev/null || true
+                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},42" 2>/dev/null || true
                 fi
               fi
             fi
