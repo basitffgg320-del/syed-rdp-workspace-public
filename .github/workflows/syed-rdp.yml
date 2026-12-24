@@ -1327,7 +1327,7 @@ jobs:
             rc_body+="[xfdesktop-version-4.10.3+-rcfile_format]"$'\n'
             rc_body+="4.10.3+=true"$'\n\n'
             local row=0
-            for icon_name in "This PC.desktop" "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
+            for icon_name in "Microsoft Edge.desktop" "This PC.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop"; do
               if [ -f "$HOME/Desktop/${icon_name}" ]; then
                 rc_body+="[$HOME/Desktop/${icon_name}]"$'\n'
                 rc_body+="row=${row}"$'\n'
@@ -1382,7 +1382,7 @@ jobs:
 
             rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop" 2>/dev/null || true
             sync_recycle_bin_icon
-            for icon_name in "This PC.desktop" "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
+            for icon_name in "Microsoft Edge.desktop" "This PC.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop"; do
               trust_desktop_icon "$HOME/Desktop/${icon_name}"
             done
 
@@ -2000,8 +2000,8 @@ jobs:
           fi
 
           rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
-          # Stagger timestamps so even fallback auto-placement puts This PC at row 0 -> Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge
-          for _f in "Microsoft Edge.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop" "This PC.desktop"; do
+          # Stagger timestamps so even fallback auto-placement puts Microsoft Edge -> This PC -> Google Chrome -> Firefox -> Recycle Bin
+          for _f in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "This PC.desktop" "Microsoft Edge.desktop"; do
             [ -f "$HOME/Desktop/${_f}" ] && touch "$HOME/Desktop/${_f}" && sleep 0.05
           done
 
@@ -2012,7 +2012,7 @@ jobs:
           {
             printf "[xfdesktop-version-4.10.3+-rcfile_format]\n4.10.3+=true\n\n"
             _row=0
-            for _icon in "This PC.desktop" "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
+            for _icon in "Microsoft Edge.desktop" "This PC.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop"; do
               if [ -f "$HOME/Desktop/${_icon}" ]; then
                 printf "[%s]\nrow=%d\ncol=0\n\n" "$HOME/Desktop/${_icon}" "$_row"
                 _row=$((_row + 1))
