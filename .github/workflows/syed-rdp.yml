@@ -162,6 +162,15 @@ jobs:
           </svg>
           EOF
 
+          cat << 'EOF' > "$WIN_ICON_DIR/syed-win11-explorer.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+            <path d="M2 6.5A2 2 0 0 1 4 4.5h5.2l1.8 2H20a2 2 0 0 1 2 2V10H2V6.5z" fill="#D99B26"/>
+            <rect x="2" y="8.5" width="20" height="11" rx="2" fill="#F6C344"/>
+            <rect x="4.2" y="10.5" width="15.6" height="6.8" rx="1" fill="#FDE08D"/>
+            <rect x="9" y="13.2" width="6" height="1.6" rx="0.8" fill="#1D6FCC"/>
+          </svg>
+          EOF
+
           # Generate crisp light Windows-11 xfwm4 window decoration theme with bright red close (x) hover
           python3 - "$HOME/.themes/SYED-Win11/xfwm4" << 'PYWIN'
           import os, struct, sys, zlib
@@ -384,11 +393,15 @@ jobs:
           }
           .xfce4-panel #clock-button {
             font-weight: 600;
-            font-size: 11px;
+            font-size: 10px;
             color: #18181b;
-            padding: 0 10px;
-            margin: 3px 5px 3px 2px;
+            padding: 0 7px;
+            margin: 1px 6px 1px 2px;
             border-radius: 6px;
+          }
+          .xfce4-panel #clock-button label {
+            margin: 0;
+            padding: 0;
           }
 
           /* Crisp desktop icons with readable shadowed labels & rounded Windows-11 hover/select box */
@@ -659,8 +672,34 @@ jobs:
           </channel>
           EOF
 
+          # Detect pre-installed browsers on the runner (Firefox & Microsoft Edge are already installed on ubuntu-latest!)
+          FIREFOX_BIN=""
+          for _b in firefox firefox-esr; do
+            if command -v "$_b" >/dev/null 2>&1; then
+              FIREFOX_BIN="$_b"
+              break
+            fi
+          done
+          EDGE_BIN=""
+          for _b in microsoft-edge microsoft-edge-stable; do
+            if command -v "$_b" >/dev/null 2>&1; then
+              EDGE_BIN="$_b"
+              break
+            fi
+          done
+          FIREFOX_ICON="firefox"
+          EDGE_ICON="microsoft-edge"
+          if [ -f /usr/share/applications/firefox.desktop ]; then
+            _fi=$(awk -F= '/^Icon=/{print $2; exit}' /usr/share/applications/firefox.desktop 2>/dev/null || true)
+            [ -n "$_fi" ] && FIREFOX_ICON="$_fi"
+          fi
+          if [ -f /usr/share/applications/microsoft-edge.desktop ]; then
+            _ei=$(awk -F= '/^Icon=/{print $2; exit}' /usr/share/applications/microsoft-edge.desktop 2>/dev/null || true)
+            [ -n "$_ei" ] && EDGE_ICON="$_ei"
+          fi
+
           # Taskbar pinned Windows-11 launcher entries (including File Explorer right-click Jump List actions matching Video 2!)
-          mkdir -p "$HOME/.config/xfce4/panel/launcher-3" "$HOME/.config/xfce4/panel/launcher-4" "$HOME/.config/xfce4/panel/launcher-5" "$HOME/.config/xfce4/panel/launcher-6"
+          mkdir -p "$HOME/.config/xfce4/panel/launcher-3" "$HOME/.config/xfce4/panel/launcher-4" "$HOME/.config/xfce4/panel/launcher-5" "$HOME/.config/xfce4/panel/launcher-6" "$HOME/.config/xfce4/panel/launcher-12" "$HOME/.config/xfce4/panel/launcher-13"
 
           cat << EOF > "$HOME/.config/xfce4/panel/launcher-3/search.desktop"
           [Desktop Entry]
@@ -673,14 +712,14 @@ jobs:
           Terminal=false
           EOF
 
-          cat << 'EOF' > "$HOME/.config/xfce4/panel/launcher-4/explorer.desktop"
+          cat << EOF > "$HOME/.config/xfce4/panel/launcher-4/explorer.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=File Explorer
           Comment=Browse folders and files
           Exec=thunar
-          Icon=system-file-manager
+          Icon=$WIN_ICON_DIR/syed-win11-explorer.svg
           Terminal=false
           Actions=Desktop;Downloads;Documents;Pictures;Music;Videos;
 
@@ -731,9 +770,47 @@ jobs:
           Terminal=false
           EOF
 
+          PANEL_EXTRA_IDS=""
+          PANEL_EXTRA_PLUGINS=""
+          FAV_LIST="google-chrome.desktop"
+
+          if [ -n "$FIREFOX_BIN" ]; then
+            cat << EOF > "$HOME/.config/xfce4/panel/launcher-12/firefox.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Firefox
+          Comment=Fast and private web browsing
+          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $FIREFOX_BIN
+          Icon=$FIREFOX_ICON
+          Terminal=false
+          EOF
+            PANEL_EXTRA_IDS="$PANEL_EXTRA_IDS<value type="int" value="12"/>"
+            PANEL_EXTRA_PLUGINS="$PANEL_EXTRA_PLUGINS<property name="plugin-12" type="string" value="launcher"><property name="items" type="array"><value type="string" value="firefox.desktop"/></property></property>"
+            FAV_LIST="$FAV_LIST,firefox.desktop"
+          fi
+
+          if [ -n "$EDGE_BIN" ]; then
+            cat << EOF > "$HOME/.config/xfce4/panel/launcher-13/edge.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Microsoft Edge
+          Comment=Browse the web with Microsoft Edge
+          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $EDGE_BIN --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage
+          Icon=$EDGE_ICON
+          Terminal=false
+          EOF
+            PANEL_EXTRA_IDS="$PANEL_EXTRA_IDS<value type="int" value="13"/>"
+            PANEL_EXTRA_PLUGINS="$PANEL_EXTRA_PLUGINS<property name="plugin-13" type="string" value="launcher"><property name="items" type="array"><value type="string" value="edge.desktop"/></property></property>"
+            FAV_LIST="$FAV_LIST,microsoft-edge.desktop"
+          fi
+
+          FAV_LIST="$FAV_LIST,thunar.desktop,xfce4-terminal.desktop,xfce-settings-manager.desktop"
+
           # Modern Windows-11 Whisker Start Menu layout (Search bar + Pinned icon grid + User & Power footer matching Video 1)
           cat << EOF > "$HOME/.config/xfce4/panel/whiskermenu-2.rc"
-          favorites=syed-chrome.desktop,thunar.desktop,xfce4-terminal.desktop,xfce-settings-manager.desktop
+          favorites=$FAV_LIST
           recent=
           button-title=
           button-icon=$WIN_ICON_DIR/syed-win11-start.svg
@@ -766,7 +843,7 @@ jobs:
             START_PLUGIN_XML='<property name="plugin-2" type="string" value="whiskermenu"/>'
           fi
 
-          # Single centered light frosted Windows-11 taskbar (44px, p=8;y=9999 clamps cleanly to bottom pixel at every height!)
+          # Single centered light frosted Windows-11 taskbar (46px so 2-line Time+Date fits cleanly with zero clipping!)
           cat << EOF > "$XFCONF_DIR/xfce4-panel.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfce4-panel" version="1.0">
@@ -778,7 +855,7 @@ jobs:
                 <property name="position" type="string" value="p=8;x=0;y=9999"/>
                 <property name="length" type="uint" value="100"/>
                 <property name="position-locked" type="bool" value="true"/>
-                <property name="size" type="uint" value="44"/>
+                <property name="size" type="uint" value="46"/>
                 <property name="icon-size" type="uint" value="24"/>
                 <property name="plugin-ids" type="array">
                   <value type="int" value="1"/>
@@ -786,6 +863,7 @@ jobs:
                   <value type="int" value="3"/>
                   <value type="int" value="4"/>
                   <value type="int" value="5"/>
+                  $PANEL_EXTRA_IDS
                   <value type="int" value="6"/>
                   <value type="int" value="7"/>
                   <value type="int" value="8"/>
@@ -816,6 +894,7 @@ jobs:
                   <value type="string" value="chrome.desktop"/>
                 </property>
               </property>
+              $PANEL_EXTRA_PLUGINS
               <property name="plugin-6" type="string" value="launcher">
                 <property name="items" type="array">
                   <value type="string" value="terminal.desktop"/>
@@ -841,10 +920,10 @@ jobs:
               </property>
               <property name="plugin-11" type="string" value="clock">
                 <property name="mode" type="uint" value="2"/>
-                <property name="digital-layout" type="uint" value="3"/>
-                <property name="digital-format" type="string" value="%I:%M %p%n%m/%d/%Y"/>
+                <property name="digital-layout" type="uint" value="1"/>
                 <property name="digital-time-format" type="string" value="%I:%M %p"/>
                 <property name="digital-date-format" type="string" value="%m/%d/%Y"/>
+                <property name="digital-format" type="string" value="%I:%M %p%n%m/%d/%Y"/>
                 <property name="tooltip-format" type="string" value="%A, %B %d, %Y"/>
               </property>
             </property>
@@ -910,6 +989,8 @@ jobs:
             xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null || true
             xfdesktop --reload 2>/dev/null || true
             gio set "$HOME/Desktop/Google Chrome.desktop" metadata::trusted true 2>/dev/null || true
+            [ -f "$HOME/Desktop/Firefox.desktop" ] && gio set "$HOME/Desktop/Firefox.desktop" metadata::trusted true 2>/dev/null || true
+            [ -f "$HOME/Desktop/Microsoft Edge.desktop" ] && gio set "$HOME/Desktop/Microsoft Edge.desktop" metadata::trusted true 2>/dev/null || true
             gio set "$HOME/Desktop/Files.desktop" metadata::trusted true 2>/dev/null || true
             gio set "$HOME/Desktop/Terminal.desktop" metadata::trusted true 2>/dev/null || true
           }
@@ -944,9 +1025,9 @@ jobs:
               if command -v wmctrl >/dev/null 2>&1 && [ -n "$scr_w" ]; then
                 PANEL_WID=$(wmctrl -lG 2>/dev/null | awk '$2 == "-1" && $0 ~ /xfce4-panel/ {print $1; exit}')
                 if [ -n "$PANEL_WID" ]; then
-                  PANEL_Y=$((scr_h - 44))
+                  PANEL_Y=$((scr_h - 46))
                   [ "$PANEL_Y" -lt 0 ] && PANEL_Y=0
-                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},44" 2>/dev/null || true
+                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},46" 2>/dev/null || true
                 fi
               fi
             fi
@@ -1034,7 +1115,8 @@ jobs:
           EOF
           chmod +x "$HOME/.vnc/xstartup"
 
-          # Create clean clickable Desktop shortcuts (Chrome maximized, tooltip matching Video 1, Files with Jump List actions)
+          # Create clean clickable Desktop shortcuts (Chrome, Firefox, Microsoft Edge, Files with Jump List, Terminal)
+          rm -f "$HOME/.local/share/applications/syed-chrome.desktop"
           cat << 'EOF' > "$HOME/Desktop/Google Chrome.desktop"
           [Desktop Entry]
           Version=1.0
@@ -1046,16 +1128,45 @@ jobs:
           Terminal=false
           Categories=Network;WebBrowser;
           EOF
-          cp "$HOME/Desktop/Google Chrome.desktop" "$HOME/.local/share/applications/syed-chrome.desktop"
+          # Override system google-chrome.desktop directly so Start Menu never shows duplicate Chrome icons
+          cp "$HOME/Desktop/Google Chrome.desktop" "$HOME/.local/share/applications/google-chrome.desktop"
 
-          cat << 'EOF' > "$HOME/Desktop/Files.desktop"
+          if [ -n "$FIREFOX_BIN" ]; then
+            cat << EOF > "$HOME/Desktop/Firefox.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Firefox
+          Comment=Fast and private web browsing
+          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $FIREFOX_BIN
+          Icon=$FIREFOX_ICON
+          Terminal=false
+          Categories=Network;WebBrowser;
+          EOF
+          fi
+
+          if [ -n "$EDGE_BIN" ]; then
+            cat << EOF > "$HOME/Desktop/Microsoft Edge.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Microsoft Edge
+          Comment=Browse the web with Microsoft Edge
+          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $EDGE_BIN --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage
+          Icon=$EDGE_ICON
+          Terminal=false
+          Categories=Network;WebBrowser;
+          EOF
+          fi
+
+          cat << EOF > "$HOME/Desktop/Files.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Files
           Comment=Browse folders and files
           Exec=thunar
-          Icon=system-file-manager
+          Icon=$WIN_ICON_DIR/syed-win11-explorer.svg
           Terminal=false
           Categories=System;FileManager;
           Actions=Desktop;Downloads;Documents;Pictures;Music;Videos;
@@ -1097,7 +1208,7 @@ jobs:
           Categories=System;TerminalEmulator;
           EOF
 
-          chmod +x "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/syed-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
+          chmod +x "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
           # Start virtual PulseAudio sound card at 100% full volume (unmuted) BEFORE starting desktop & Chrome
           export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
