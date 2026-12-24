@@ -57,6 +57,10 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
           fi
 
+          # Lightweight Windows-11 UI pack (colorful Papirus icons, Whisker Start Menu, white notifications, DMZ-White cursor) — non-fatal so boot always succeeds
+          UI_PKGS="papirus-icon-theme xfce4-whiskermenu-plugin xfce4-notifyd dmz-cursor-theme"
+          timeout 75 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $UI_PKGS || true
+
           wait "$CF_DL_PID" || true
           if [ ! -x /tmp/cloudflared ]; then
             echo "Retrying cloudflared download..."
@@ -122,16 +126,177 @@ jobs:
             fi
           done
 
-          THEME_NAME="Adwaita-dark"
-          if [ -d "/usr/share/themes/Arc-Dark" ]; then
-            THEME_NAME="Arc-Dark"
-          fi
+          THEME_NAME="Adwaita"
           ICON_THEME="Adwaita"
-          if [ -d "/usr/share/icons/Papirus-Dark" ]; then
-            ICON_THEME="Papirus-Dark"
+          if [ -d "/usr/share/icons/Papirus-Light" ]; then
+            ICON_THEME="Papirus-Light"
+          elif [ -d "/usr/share/icons/Papirus" ]; then
+            ICON_THEME="Papirus"
+          fi
+          CURSOR_THEME="Adwaita"
+          if [ -d "/usr/share/icons/DMZ-White" ]; then
+            CURSOR_THEME="DMZ-White"
+          fi
+          HAS_WHISKER=0
+          if dpkg -s xfce4-whiskermenu-plugin >/dev/null 2>&1; then
+            HAS_WHISKER=1
           fi
 
-          # Modern dark GTK & crisp font/icon settings (zero extra apt downloads, zero CPU lag)
+          # Generate crisp Windows-11 blue Start icon & Search icon SVGs locally (zero download latency)
+          WIN_ICON_DIR="$HOME/.local/share/icons"
+          mkdir -p "$WIN_ICON_DIR" "$HOME/.local/share/applications" "$HOME/.config/gtk-3.0" "$HOME/.config/xfce4/panel" "$HOME/.themes/SYED-Win11/xfwm4"
+
+          cat << 'EOF' > "$WIN_ICON_DIR/syed-win11-start.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+            <rect x="2" y="2" width="9.2" height="9.2" rx="1.6" fill="#1D9BF0"/>
+            <rect x="12.8" y="2" width="9.2" height="9.2" rx="1.6" fill="#0F82E6"/>
+            <rect x="2" y="12.8" width="9.2" height="9.2" rx="1.6" fill="#0B74D6"/>
+            <rect x="12.8" y="12.8" width="9.2" height="9.2" rx="1.6" fill="#0060C0"/>
+          </svg>
+          EOF
+
+          cat << 'EOF' > "$WIN_ICON_DIR/syed-win11-search.svg"
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+            <circle cx="10.5" cy="10.5" r="6.3" stroke="#1e293b" stroke-width="2.1"/>
+            <path d="M15.4 15.4L20.5 20.5" stroke="#0067c0" stroke-width="2.3" stroke-linecap="round"/>
+          </svg>
+          EOF
+
+          # Generate crisp light Windows-11 xfwm4 window decoration theme with bright red close (x) hover
+          python3 - "$HOME/.themes/SYED-Win11/xfwm4" << 'PYWIN'
+          import os, struct, sys, zlib
+
+          out = sys.argv[1]
+          os.makedirs(out, exist_ok=True)
+
+          def write_png(path, w, h, px_fn):
+              rows = []
+              for y in range(h):
+                  row = bytearray([0])
+                  for x in range(w):
+                      r, g, b, a = px_fn(x, y, w, h)
+                      row.extend((r, g, b, a))
+                  rows.append(bytes(row))
+              raw = b"".join(rows)
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+              ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+              with open(path, "wb") as f:
+                  f.write(png)
+
+          TITLE_H = 30
+          BTN_W = 36
+
+          def solid(c):
+              return lambda x, y, w, h: c
+
+          def title_strip(bg, top_line, bot_line):
+              def fn(x, y, w, h):
+                  if y == 0:
+                      return top_line
+                  if y == h - 1:
+                      return bot_line
+                  return bg
+              return fn
+
+          def draw_glyph(kind, bg, fg, top_line, bot_line):
+              def fn(x, y, w, h):
+                  if y == 0:
+                      return top_line
+                  if y == h - 1:
+                      return bot_line
+                  cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
+                  dx, dy = x - cx, y - cy
+                  if kind == "close":
+                      if abs(dx) <= 5.0 and abs(dy) <= 5.0 and (abs(dx - dy) < 1.15 or abs(dx + dy) < 1.15):
+                          return fg
+                  elif kind == "max":
+                      if max(abs(dx), abs(dy)) <= 5.2 and (abs(abs(dx) - 4.8) < 0.85 or abs(abs(dy) - 4.8) < 0.85):
+                          return fg
+                  elif kind == "unmax":
+                      in_back = (-2.0 <= dx <= 5.5 and -5.5 <= dy <= 2.0 and (abs(dx - 5.0) < 0.8 or abs(dy + 5.0) < 0.8))
+                      in_front = (-5.5 <= dx <= 2.0 and -2.0 <= dy <= 5.5 and (abs(abs(dx + 1.75) - 3.5) < 0.8 or abs(abs(dy - 1.75) - 3.5) < 0.8))
+                      if in_front or in_back:
+                          return fg
+                  elif kind == "min":
+                      if abs(dx) <= 5.2 and 0.8 <= dy <= 2.0:
+                          return fg
+                  elif kind == "menu":
+                      if abs(dx) <= 4.6 and (abs(dy + 3.0) < 0.7 or abs(dy) < 0.7 or abs(dy - 3.0) < 0.7):
+                          return fg
+                  return bg
+              return fn
+
+          # Active / inactive white Windows-11 palette
+          act_bg = (243, 246, 252, 255)
+          act_top = (210, 219, 232, 255)
+          act_bot = (228, 234, 242, 255)
+          inact_bg = (238, 241, 246, 255)
+          inact_top = (220, 226, 235, 255)
+          inact_bot = (228, 232, 240, 255)
+          hover_bg = (225, 231, 241, 255)
+          press_bg = (209, 218, 231, 255)
+          red_hover = (232, 17, 35, 255)
+          red_press = (200, 14, 30, 255)
+          fg_dark = (24, 28, 36, 255)
+          fg_muted = (120, 130, 145, 255)
+          fg_white = (255, 255, 255, 255)
+          border_act = (195, 206, 222, 255)
+          border_inact = (214, 220, 230, 255)
+
+          for i in range(1, 6):
+              write_png(f"{out}/title-{i}-active.png", 8, TITLE_H, title_strip(act_bg, act_top, act_bot))
+              write_png(f"{out}/title-{i}-inactive.png", 8, TITLE_H, title_strip(inact_bg, inact_top, inact_bot))
+
+          write_png(f"{out}/top-left-active.png", 6, TITLE_H, title_strip(act_bg, act_top, act_bot))
+          write_png(f"{out}/top-left-inactive.png", 6, TITLE_H, title_strip(inact_bg, inact_top, inact_bot))
+          write_png(f"{out}/top-right-active.png", 6, TITLE_H, title_strip(act_bg, act_top, act_bot))
+          write_png(f"{out}/top-right-inactive.png", 6, TITLE_H, title_strip(inact_bg, inact_top, inact_bot))
+
+          write_png(f"{out}/left-active.png", 2, 8, solid(border_act))
+          write_png(f"{out}/left-inactive.png", 2, 8, solid(border_inact))
+          write_png(f"{out}/right-active.png", 2, 8, solid(border_act))
+          write_png(f"{out}/right-inactive.png", 2, 8, solid(border_inact))
+          write_png(f"{out}/bottom-active.png", 8, 2, solid(border_act))
+          write_png(f"{out}/bottom-inactive.png", 8, 2, solid(border_inact))
+          write_png(f"{out}/bottom-left-active.png", 2, 2, solid(border_act))
+          write_png(f"{out}/bottom-left-inactive.png", 2, 2, solid(border_inact))
+          write_png(f"{out}/bottom-right-active.png", 2, 2, solid(border_act))
+          write_png(f"{out}/bottom-right-inactive.png", 2, 2, solid(border_inact))
+
+          buttons = [
+              ("close", "close", red_hover, red_press, fg_white),
+              ("maximize", "max", hover_bg, press_bg, fg_dark),
+              ("maximize-toggled", "unmax", hover_bg, press_bg, fg_dark),
+              ("hide", "min", hover_bg, press_bg, fg_dark),
+              ("menu", "menu", hover_bg, press_bg, fg_dark),
+          ]
+          for name, glyph, hbg, pbg, hfg in buttons:
+              write_png(f"{out}/{name}-active.png", BTN_W, TITLE_H, draw_glyph(glyph, act_bg, fg_dark, act_top, act_bot))
+              write_png(f"{out}/{name}-inactive.png", BTN_W, TITLE_H, draw_glyph(glyph, inact_bg, fg_muted, inact_top, inact_bot))
+              write_png(f"{out}/{name}-prelight.png", BTN_W, TITLE_H, draw_glyph(glyph, hbg, hfg, hbg, hbg))
+              write_png(f"{out}/{name}-pressed.png", BTN_W, TITLE_H, draw_glyph(glyph, pbg, hfg, pbg, pbg))
+
+          themerc = """active_text_color=#181c24
+          inactive_text_color=#788291
+          active_border_color=#c3cede
+          inactive_border_color=#d6dce6
+          button_offset=0
+          button_spacing=0
+          full_width_title=true
+          title_horizontal_offset=10
+          title_vertical_offset_active=1
+          title_vertical_offset_inactive=1
+          title_shadow_active=false
+          title_shadow_inactive=false
+          show_app_icon=true
+          """
+          with open(f"{out}/themerc", "w", encoding="utf-8") as f:
+              f.write(themerc)
+          PYWIN
+
+          # Light Windows-11 GTK, Papirus colorful icons & crisp DMZ-White cursor
           cat << EOF > "$XFCONF_DIR/xsettings.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xsettings" version="1.0">
@@ -142,6 +307,7 @@ jobs:
             </property>
             <property name="Gtk" type="empty">
               <property name="FontName" type="string" value="Liberation Sans 10"/>
+              <property name="CursorThemeName" type="string" value="$CURSOR_THEME"/>
               <property name="CursorThemeSize" type="int" value="24"/>
               <property name="ButtonImages" type="bool" value="true"/>
               <property name="MenuImages" type="bool" value="true"/>
@@ -157,79 +323,79 @@ jobs:
           </channel>
           EOF
 
-          # Modern Windows-11 inspired obsidian-emerald styling (matches existing SYED wallpaper, works in small preview & Full Screen)
-          mkdir -p "$HOME/.config/gtk-3.0"
           cat << EOF > "$HOME/.config/gtk-3.0/settings.ini"
           [Settings]
           gtk-theme-name=$THEME_NAME
           gtk-icon-theme-name=$ICON_THEME
-          gtk-application-prefer-dark-theme=1
+          gtk-cursor-theme-name=$CURSOR_THEME
+          gtk-application-prefer-dark-theme=0
           gtk-font-name=Liberation Sans 10
           gtk-button-images=1
           gtk-menu-images=1
           gtk-cursor-theme-size=24
           EOF
 
+          # Authentic light frosted Windows-11 styling matching all 3 videos (works identically in small preview & Full Screen)
           cat << 'EOF' > "$HOME/.config/gtk-3.0/gtk.css"
-          /* Sleek Windows-11 style bottom taskbar matching SYED emerald wallpaper */
+          /* Bright light frosted Windows-11 taskbar */
           .xfce4-panel, .xfce4-panel.background {
-            background-color: #0b121c;
-            background-image: linear-gradient(to bottom, #121c2c, #0a1019);
-            color: #f1f5f9;
-            border-top: 1px solid rgba(52, 211, 153, 0.24);
+            background-color: rgba(243, 246, 252, 0.96);
+            background-image: linear-gradient(to bottom, #f7f9fc, #e9eff7);
+            color: #18181b;
+            border-top: 1px solid rgba(15, 23, 42, 0.14);
             font-family: "Liberation Sans", sans-serif;
             font-size: 12px;
           }
           .xfce4-panel button {
-            color: #e2e8f0;
-            border-radius: 7px;
+            color: #18181b;
+            background: transparent;
+            border-radius: 6px;
             margin: 4px 2px;
-            padding: 0 9px;
+            padding: 0 7px;
             border: 1px solid transparent;
-            transition: background-color 120ms ease, border-color 120ms ease;
+            box-shadow: none;
+            transition: background-color 110ms ease, border-color 110ms ease;
           }
           .xfce4-panel button:hover {
-            background-color: rgba(255, 255, 255, 0.09);
-            border-color: rgba(148, 163, 184, 0.20);
-            color: #ffffff;
+            background-color: rgba(255, 255, 255, 0.78);
+            border-color: rgba(15, 23, 42, 0.08);
+            color: #0f172a;
           }
           .xfce4-panel .tasklist button:checked,
           .xfce4-panel button:checked,
           .xfce4-panel button:active {
-            background-color: rgba(16, 185, 129, 0.16);
-            border-color: rgba(52, 211, 153, 0.32);
-            box-shadow: inset 0 -2px 0 #34d399;
-            color: #ffffff;
+            background-color: rgba(255, 255, 255, 0.88);
+            border-color: rgba(15, 23, 42, 0.08);
+            box-shadow: inset 0 -3px 0 #0067c0;
+            color: #0f172a;
           }
+          .xfce4-panel #whiskermenu-button,
           .xfce4-panel #applicationsmenu-button,
           .xfce4-panel #xfce-applicationsmenu-button {
-            font-weight: 700;
-            color: #ecfdf5;
-            background-color: rgba(16, 185, 129, 0.15);
-            border: 1px solid rgba(52, 211, 153, 0.32);
-            border-radius: 8px;
-            margin: 4px 6px 4px 5px;
-            padding: 0 12px;
+            border-radius: 6px;
+            margin: 4px 3px;
+            padding: 0 7px;
           }
-          .xfce4-panel #applicationsmenu-button:hover,
-          .xfce4-panel #xfce-applicationsmenu-button:hover {
-            background-color: rgba(16, 185, 129, 0.28);
-            border-color: rgba(52, 211, 153, 0.56);
+          .xfce4-panel #whiskermenu-button:checked,
+          .xfce4-panel #whiskermenu-button:hover {
+            background-color: rgba(255, 255, 255, 0.85);
+            border-color: rgba(15, 23, 42, 0.09);
+            box-shadow: none;
           }
           .xfce4-panel #clock-button {
             font-weight: 600;
-            font-size: 11.5px;
-            color: #e2e8f0;
+            font-size: 11px;
+            color: #18181b;
             padding: 0 10px;
-            margin: 4px 4px;
-            border-radius: 7px;
+            margin: 3px 5px 3px 2px;
+            border-radius: 6px;
           }
 
-          /* Crisp desktop icons with transparent shadow labels & clean hover/select glass pill */
+          /* Crisp desktop icons with readable shadowed labels & rounded Windows-11 hover/select box */
           XfdesktopIconView.view {
             background: transparent;
-            color: #f8fafc;
-            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 8px rgba(0, 0, 0, 0.65);
+            color: #ffffff;
+            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 6px rgba(0, 0, 0, 0.65);
             font-weight: 600;
             font-size: 11.5px;
             -XfdesktopIconView-cell-spacing: 8;
@@ -238,72 +404,151 @@ jobs:
             -XfdesktopIconView-label-alpha: 0;
           }
           XfdesktopIconView.view:hover {
-            background-color: rgba(255, 255, 255, 0.11);
+            background-color: rgba(255, 255, 255, 0.20);
             border-radius: 8px;
           }
           XfdesktopIconView.view:selected,
           XfdesktopIconView.view:active {
-            background-color: rgba(16, 185, 129, 0.28);
-            border: 1px solid rgba(52, 211, 153, 0.56);
+            background-color: rgba(59, 130, 246, 0.34);
+            border: 1px solid rgba(147, 197, 253, 0.85);
             border-radius: 8px;
             color: #ffffff;
           }
 
-          /* Modern rounded Windows-11 style Start & right-click context menus */
+          /* White rounded Start Menu (Whisker Menu) matching Video 1 */
+          #whiskermenu-window,
+          #whiskermenu-window frame {
+            background-color: #f8fafd;
+            color: #18181b;
+            border: 1px solid rgba(15, 23, 42, 0.14);
+            border-radius: 12px;
+            box-shadow: 0 14px 36px rgba(15, 23, 42, 0.28);
+          }
+          #whiskermenu-window entry {
+            background-color: #ffffff;
+            color: #18181b;
+            border: 1px solid rgba(15, 23, 42, 0.14);
+            border-bottom: 2px solid #0067c0;
+            border-radius: 8px;
+            padding: 6px 10px;
+            margin: 6px;
+          }
+          #whiskermenu-window treeview,
+          #whiskermenu-window iconview {
+            background-color: transparent;
+            color: #1e293b;
+          }
+          #whiskermenu-window iconview:hover,
+          #whiskermenu-window treeview row:hover,
+          #whiskermenu-window button:hover {
+            background-color: rgba(15, 23, 42, 0.06);
+            border-radius: 8px;
+          }
+          #whiskermenu-window iconview:selected,
+          #whiskermenu-window treeview row:selected {
+            background-color: rgba(0, 103, 192, 0.12);
+            color: #0f172a;
+            border-radius: 8px;
+          }
+
+          /* White rounded right-click context menus & taskbar Jump Lists matching Videos 2 & 3 */
           menu, .menu, .context-menu, .popup {
-            background-color: #0f1724;
-            color: #f1f5f9;
-            border: 1px solid rgba(148, 163, 184, 0.28);
+            background-color: #f8fafd;
+            color: #18181b;
+            border: 1px solid rgba(15, 23, 42, 0.15);
             border-radius: 10px;
-            padding: 6px;
-            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+            padding: 5px;
+            box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
           }
           menuitem {
             border-radius: 6px;
             padding: 6px 12px;
             margin: 1px 2px;
-            color: #e2e8f0;
+            color: #1e293b;
             font-size: 12.5px;
           }
           menuitem:hover {
-            background-color: rgba(16, 185, 129, 0.24);
-            color: #ffffff;
+            background-color: rgba(0, 103, 192, 0.11);
+            color: #0f172a;
           }
           menuitem separator, menu separator {
-            background-color: rgba(148, 163, 184, 0.18);
+            background-color: rgba(15, 23, 42, 0.10);
             margin: 4px 8px;
             min-height: 1px;
           }
 
-          /* Clean tooltips & modern File Manager (Thunar) */
+          /* White tooltips matching Video 1 ("Access the Internet") */
           tooltip, tooltip.background {
-            background-color: #0f172a;
-            color: #f8fafc;
-            border: 1px solid rgba(52, 211, 153, 0.30);
+            background-color: #ffffff;
+            color: #18181b;
+            border: 1px solid rgba(15, 23, 42, 0.16);
             border-radius: 8px;
-            padding: 4px 8px;
+            padding: 4px 9px;
             font-size: 11.5px;
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
           }
-          window.thunar, .thunar .view, .thunar treeview {
-            background-color: #0f1724;
-            color: #f1f5f9;
+
+          /* Crisp white Windows-11 style File Explorer (Thunar) matching Video 1 */
+          window.thunar {
+            background-color: #f3f6fb;
+            color: #18181b;
           }
-          .thunar toolbar, .thunar .sidebar {
-            background-color: #0b121c;
-            border-color: rgba(148, 163, 184, 0.18);
+          .thunar .view, .thunar treeview {
+            background-color: #ffffff;
+            color: #18181b;
+          }
+          .thunar .view:selected, .thunar treeview row:selected {
+            background-color: #dcebfa;
+            color: #0f172a;
+            border-radius: 5px;
+          }
+          .thunar toolbar, .thunar .sidebar, .thunar headerbar {
+            background-color: #f3f6fb;
+            color: #1e293b;
+            border-color: rgba(15, 23, 42, 0.10);
           }
           .thunar button {
             border-radius: 6px;
+            color: #1e293b;
+          }
+          .thunar button:hover {
+            background-color: rgba(15, 23, 42, 0.06);
+          }
+
+          /* White rounded Windows-11 notification toasts matching Video 2 */
+          #XfceNotifyWindow {
+            background-color: #f9fbfe;
+            color: #18181b;
+            border: 1px solid rgba(15, 23, 42, 0.16);
+            border-radius: 12px;
+            box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
+          }
+          #XfceNotifyWindow label#summary {
+            font-weight: 700;
+            color: #0f172a;
+          }
+          #XfceNotifyWindow button {
+            background-color: #eef2f8;
+            color: #0f172a;
+            border: 1px solid rgba(15, 23, 42, 0.12);
+            border-radius: 6px;
+            padding: 4px 10px;
+          }
+          #XfceNotifyWindow button:hover {
+            background-color: #0067c0;
+            color: #ffffff;
+            border-color: #0067c0;
           }
           EOF
 
-          # Modern dark flat window manager theme (compositing disabled so streaming stays ultra-snappy, apps open centered like Windows)
-          cat << EOF > "$XFCONF_DIR/xfwm4.xml"
+          # Custom crisp light Windows-11 xfwm4 theme (compositing off for instant streaming, centered launch, red close hover)
+          cat << 'EOF' > "$XFCONF_DIR/xfwm4.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfwm4" version="1.0">
             <property name="general" type="empty">
-              <property name="theme" type="string" value="$THEME_NAME"/>
-              <property name="title_font" type="string" value="Liberation Sans Bold 10"/>
+              <property name="theme" type="string" value="SYED-Win11"/>
+              <property name="title_font" type="string" value="Liberation Sans 10"/>
+              <property name="button_layout" type="string" value="O|HMC"/>
               <property name="use_compositing" type="bool" value="false"/>
               <property name="box_move" type="bool" value="false"/>
               <property name="box_resize" type="bool" value="false"/>
@@ -311,6 +556,18 @@ jobs:
               <property name="placement_ratio" type="int" value="100"/>
               <property name="double_click_action" type="string" value="maximize"/>
             </property>
+          </channel>
+          EOF
+
+          # Configure bottom-right white notifications (matching Video 2)
+          cat << 'EOF' > "$XFCONF_DIR/xfce4-notifyd.xml"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <channel name="xfce4-notifyd" version="1.0">
+            <property name="notify-location" type="uint" value="3"/>
+            <property name="expire-timeout" type="int" value="6"/>
+            <property name="initial-opacity" type="double" value="0.98"/>
+            <property name="do-fadeout" type="bool" value="false"/>
+            <property name="show-notifications-on" type="uint" value="0"/>
           </channel>
           EOF
 
@@ -402,19 +659,126 @@ jobs:
           </channel>
           EOF
 
-          # Single sleek bottom Windows-style dark taskbar (p=8;y=9999 clamps natively to bottom pixel at EVERY height!)
-          cat << 'EOF' > "$XFCONF_DIR/xfce4-panel.xml"
+          # Taskbar pinned Windows-11 launcher entries (including File Explorer right-click Jump List actions matching Video 2!)
+          mkdir -p "$HOME/.config/xfce4/panel/launcher-3" "$HOME/.config/xfce4/panel/launcher-4" "$HOME/.config/xfce4/panel/launcher-5" "$HOME/.config/xfce4/panel/launcher-6"
+
+          cat << EOF > "$HOME/.config/xfce4/panel/launcher-3/search.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Search
+          Comment=Search apps and files
+          Exec=$( [ "$HAS_WHISKER" -eq 1 ] && echo "xfce4-popup-whiskermenu" || echo "xfce4-appfinder" )
+          Icon=$WIN_ICON_DIR/syed-win11-search.svg
+          Terminal=false
+          EOF
+
+          cat << 'EOF' > "$HOME/.config/xfce4/panel/launcher-4/explorer.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=File Explorer
+          Comment=Browse folders and files
+          Exec=thunar
+          Icon=system-file-manager
+          Terminal=false
+          Actions=Desktop;Downloads;Documents;Pictures;Music;Videos;
+
+          [Desktop Action Desktop]
+          Name=Desktop
+          Exec=sh -c 'exec thunar "$HOME/Desktop"'
+
+          [Desktop Action Downloads]
+          Name=Downloads
+          Exec=sh -c 'exec thunar "$HOME/Downloads"'
+
+          [Desktop Action Documents]
+          Name=Documents
+          Exec=sh -c 'exec thunar "$HOME/Documents"'
+
+          [Desktop Action Pictures]
+          Name=Pictures
+          Exec=sh -c 'exec thunar "$HOME/Pictures"'
+
+          [Desktop Action Music]
+          Name=Music
+          Exec=sh -c 'exec thunar "$HOME/Music"'
+
+          [Desktop Action Videos]
+          Name=Videos
+          Exec=sh -c 'exec thunar "$HOME/Videos"'
+          EOF
+
+          cat << 'EOF' > "$HOME/.config/xfce4/panel/launcher-5/chrome.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Google Chrome
+          Comment=Access the Internet
+          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
+          Icon=google-chrome
+          Terminal=false
+          EOF
+
+          cat << 'EOF' > "$HOME/.config/xfce4/panel/launcher-6/terminal.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Type=Application
+          Name=Terminal
+          Comment=Open Terminal
+          Exec=xfce4-terminal
+          Icon=utilities-terminal
+          Terminal=false
+          EOF
+
+          # Modern Windows-11 Whisker Start Menu layout (Search bar + Pinned icon grid + User & Power footer matching Video 1)
+          cat << EOF > "$HOME/.config/xfce4/panel/whiskermenu-2.rc"
+          favorites=syed-chrome.desktop,thunar.desktop,xfce4-terminal.desktop,xfce-settings-manager.desktop
+          recent=
+          button-title=
+          button-icon=$WIN_ICON_DIR/syed-win11-start.svg
+          button-single-row=true
+          show-button-title=false
+          show-button-icon=true
+          launcher-show-name=true
+          launcher-show-description=false
+          launcher-show-tooltip=true
+          item-icon-size=4
+          category-icon-size=1
+          view-mode=0
+          hover-switch-category=true
+          position-search-alternate=true
+          position-commands-alternate=true
+          position-categories-alternate=true
+          position-profile-alternate=true
+          stay-on-focus-out=false
+          show-command-settings=true
+          show-command-lockscreen=false
+          show-command-logout=true
+          show-command-restart=false
+          show-command-shutdown=true
+          menu-width=520
+          menu-height=490
+          EOF
+
+          START_PLUGIN_XML='<property name="plugin-2" type="string" value="applicationsmenu"><property name="button-icon" type="string" value="'"$WIN_ICON_DIR"'/syed-win11-start.svg"/><property name="show-button-title" type="bool" value="false"/></property>'
+          if [ "$HAS_WHISKER" -eq 1 ]; then
+            START_PLUGIN_XML='<property name="plugin-2" type="string" value="whiskermenu"/>'
+          fi
+
+          # Single centered light frosted Windows-11 taskbar (44px, p=8;y=9999 clamps cleanly to bottom pixel at every height!)
+          cat << EOF > "$XFCONF_DIR/xfce4-panel.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfce4-panel" version="1.0">
             <property name="configver" type="int" value="2"/>
             <property name="panels" type="array">
               <value type="int" value="1"/>
-              <property name="dark-mode" type="bool" value="true"/>
+              <property name="dark-mode" type="bool" value="false"/>
               <property name="panel-1" type="empty">
                 <property name="position" type="string" value="p=8;x=0;y=9999"/>
                 <property name="length" type="uint" value="100"/>
                 <property name="position-locked" type="bool" value="true"/>
-                <property name="size" type="uint" value="42"/>
+                <property name="size" type="uint" value="44"/>
                 <property name="icon-size" type="uint" value="24"/>
                 <property name="plugin-ids" type="array">
                   <value type="int" value="1"/>
@@ -422,29 +786,66 @@ jobs:
                   <value type="int" value="3"/>
                   <value type="int" value="4"/>
                   <value type="int" value="5"/>
+                  <value type="int" value="6"/>
+                  <value type="int" value="7"/>
+                  <value type="int" value="8"/>
+                  <value type="int" value="9"/>
+                  <value type="int" value="10"/>
+                  <value type="int" value="11"/>
                 </property>
               </property>
             </property>
             <property name="plugins" type="empty">
-              <property name="plugin-1" type="string" value="applicationsmenu">
-                <property name="button-title" type="string" value="Start"/>
-                <property name="show-button-title" type="bool" value="true"/>
-              </property>
-              <property name="plugin-2" type="string" value="tasklist">
-                <property name="flat-buttons" type="bool" value="true"/>
-                <property name="show-labels" type="bool" value="true"/>
-                <property name="show-handle" type="bool" value="false"/>
-                <property name="middle-click" type="uint" value="1"/>
-              </property>
-              <property name="plugin-3" type="string" value="separator">
+              <property name="plugin-1" type="string" value="separator">
                 <property name="expand" type="bool" value="true"/>
                 <property name="style" type="uint" value="0"/>
               </property>
-              <property name="plugin-4" type="string" value="systray">
+              $START_PLUGIN_XML
+              <property name="plugin-3" type="string" value="launcher">
+                <property name="items" type="array">
+                  <value type="string" value="search.desktop"/>
+                </property>
+              </property>
+              <property name="plugin-4" type="string" value="launcher">
+                <property name="items" type="array">
+                  <value type="string" value="explorer.desktop"/>
+                </property>
+              </property>
+              <property name="plugin-5" type="string" value="launcher">
+                <property name="items" type="array">
+                  <value type="string" value="chrome.desktop"/>
+                </property>
+              </property>
+              <property name="plugin-6" type="string" value="launcher">
+                <property name="items" type="array">
+                  <value type="string" value="terminal.desktop"/>
+                </property>
+              </property>
+              <property name="plugin-7" type="string" value="separator">
+                <property name="expand" type="bool" value="false"/>
+                <property name="style" type="uint" value="0"/>
+              </property>
+              <property name="plugin-8" type="string" value="tasklist">
+                <property name="flat-buttons" type="bool" value="true"/>
+                <property name="show-labels" type="bool" value="false"/>
+                <property name="show-handle" type="bool" value="false"/>
+                <property name="grouping" type="uint" value="1"/>
+                <property name="middle-click" type="uint" value="1"/>
+              </property>
+              <property name="plugin-9" type="string" value="separator">
+                <property name="expand" type="bool" value="true"/>
+                <property name="style" type="uint" value="0"/>
+              </property>
+              <property name="plugin-10" type="string" value="systray">
                 <property name="square-icons" type="bool" value="true"/>
               </property>
-              <property name="plugin-5" type="string" value="clock">
-                <property name="digital-format" type="string" value="%I:%M %p"/>
+              <property name="plugin-11" type="string" value="clock">
+                <property name="mode" type="uint" value="2"/>
+                <property name="digital-layout" type="uint" value="3"/>
+                <property name="digital-format" type="string" value="%I:%M %p%n%m/%d/%Y"/>
+                <property name="digital-time-format" type="string" value="%I:%M %p"/>
+                <property name="digital-date-format" type="string" value="%m/%d/%Y"/>
+                <property name="tooltip-format" type="string" value="%A, %B %d, %Y"/>
               </property>
             </property>
           </channel>
@@ -543,9 +944,9 @@ jobs:
               if command -v wmctrl >/dev/null 2>&1 && [ -n "$scr_w" ]; then
                 PANEL_WID=$(wmctrl -lG 2>/dev/null | awk '$2 == "-1" && $0 ~ /xfce4-panel/ {print $1; exit}')
                 if [ -n "$PANEL_WID" ]; then
-                  PANEL_Y=$((scr_h - 42))
+                  PANEL_Y=$((scr_h - 44))
                   [ "$PANEL_Y" -lt 0 ] && PANEL_Y=0
-                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},42" 2>/dev/null || true
+                  wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},44" 2>/dev/null || true
                 fi
               fi
             fi
@@ -633,28 +1034,55 @@ jobs:
           EOF
           chmod +x "$HOME/.vnc/xstartup"
 
-          # Create clean clickable Desktop shortcuts (Chrome maximized, full-volume audio enabled, 4-core multi-threaded rasterization)
+          # Create clean clickable Desktop shortcuts (Chrome maximized, tooltip matching Video 1, Files with Jump List actions)
           cat << 'EOF' > "$HOME/Desktop/Google Chrome.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Google Chrome
-          Comment=Browse the Web
+          Comment=Access the Internet
           Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
           Icon=google-chrome
           Terminal=false
           Categories=Network;WebBrowser;
           EOF
+          cp "$HOME/Desktop/Google Chrome.desktop" "$HOME/.local/share/applications/syed-chrome.desktop"
 
           cat << 'EOF' > "$HOME/Desktop/Files.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Files
+          Comment=Browse folders and files
           Exec=thunar
           Icon=system-file-manager
           Terminal=false
           Categories=System;FileManager;
+          Actions=Desktop;Downloads;Documents;Pictures;Music;Videos;
+
+          [Desktop Action Desktop]
+          Name=Desktop
+          Exec=sh -c 'exec thunar "$HOME/Desktop"'
+
+          [Desktop Action Downloads]
+          Name=Downloads
+          Exec=sh -c 'exec thunar "$HOME/Downloads"'
+
+          [Desktop Action Documents]
+          Name=Documents
+          Exec=sh -c 'exec thunar "$HOME/Documents"'
+
+          [Desktop Action Pictures]
+          Name=Pictures
+          Exec=sh -c 'exec thunar "$HOME/Pictures"'
+
+          [Desktop Action Music]
+          Name=Music
+          Exec=sh -c 'exec thunar "$HOME/Music"'
+
+          [Desktop Action Videos]
+          Name=Videos
+          Exec=sh -c 'exec thunar "$HOME/Videos"'
           EOF
 
           cat << 'EOF' > "$HOME/Desktop/Terminal.desktop"
@@ -662,13 +1090,14 @@ jobs:
           Version=1.0
           Type=Application
           Name=Terminal
+          Comment=Open Terminal
           Exec=xfce4-terminal
           Icon=utilities-terminal
           Terminal=false
           Categories=System;TerminalEmulator;
           EOF
 
-          chmod +x "$HOME/Desktop/"*.desktop
+          chmod +x "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/syed-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
           # Start virtual PulseAudio sound card at 100% full volume (unmuted) BEFORE starting desktop & Chrome
           export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
