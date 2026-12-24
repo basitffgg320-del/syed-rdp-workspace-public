@@ -1121,7 +1121,7 @@ jobs:
           item-icon-size=4
           category-icon-size=1
           view-mode=0
-          hover-switch-category=true
+          hover-switch-category=false
           position-search-alternate=false
           position-commands-alternate=false
           position-categories-alternate=true
@@ -1281,8 +1281,23 @@ jobs:
                 row=$((row + 1))
               fi
             done
+            # Overwrite any existing resolution/workarea rc file xfdesktop generated (e.g. 1280x674, portrait phone res)
+            for _rf in "$rc_dir"/icons.screen*.rc; do
+              if [ -f "$_rf" ] || [ -L "$_rf" ]; then
+                rm -f "$_rf" 2>/dev/null || true
+                printf "%s" "$rc_body" > "$_rf"
+              fi
+            done
             printf "%s" "$rc_body" > "$rc_dir/icons.screen0-${res_tag}.rc"
+            local rw rh wh
+            rw=$(printf "%s" "$res_tag" | cut -dx -f1)
+            rh=$(printf "%s" "$res_tag" | cut -dx -f2)
+            if [ -n "$rw" ] && [ -n "$rh" ] && [ "$rh" -gt 100 ] 2>/dev/null; then
+              wh=$((rh - 46))
+              printf "%s" "$rc_body" > "$rc_dir/icons.screen0-${rw}x${wh}.rc"
+            fi
             printf "%s" "$rc_body" > "$rc_dir/icons.screen0.rc"
+            printf "%s" "$rc_body" > "$rc_dir/icons.screen.latest.rc"
           }
 
           apply_once() {
@@ -1319,19 +1334,23 @@ jobs:
             done
 
             xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null || true
-            local cur_r
-            cur_r=$(xrandr --display "$DISPLAY" 2>/dev/null | awk '/current /{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1) "x" $(i+3); exit}}')
-            [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r"
-            write_desktop_icon_order "1280x720"
-            if [ ! -f /tmp/syed-icons-ordered.done ] && pgrep -x xfdesktop >/dev/null 2>&1; then
-              touch /tmp/syed-icons-ordered.done
-              xfdesktop --quit 2>/dev/null || pkill -x xfdesktop 2>/dev/null || true
-              sleep 0.25
-              [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r"
-              write_desktop_icon_order "1280x720"
-              nohup env DISPLAY="$DISPLAY" xfdesktop >/dev/null 2>&1 &
-            else
-              xfdesktop --reload 2>/dev/null || true
+            if [ ! -f /tmp/syed-icons-ordered.done ]; then
+              local cur_r
+              cur_r=$(xrandr --display "$DISPLAY" 2>/dev/null | awk '/current /{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1) "x" $(i+3); exit}}')
+              if pgrep -x xfdesktop >/dev/null 2>&1; then
+                touch /tmp/syed-icons-ordered.done
+                xfdesktop --quit 2>/dev/null || pkill -x xfdesktop 2>/dev/null || true
+                for _w in 1 2 3 4 5 6 7 8 9 10; do
+                  pgrep -x xfdesktop >/dev/null 2>&1 || break
+                  sleep 0.2
+                done
+                [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r"
+                write_desktop_icon_order "1280x720"
+                nohup env DISPLAY="$DISPLAY" xfdesktop >/dev/null 2>&1 &
+              else
+                [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r"
+                write_desktop_icon_order "1280x720"
+              fi
             fi
           }
 
@@ -1355,7 +1374,7 @@ jobs:
             ensure_dbus
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
-            if [ -n "$scr_w" ] && [ -n "$scr_h" ]; then
+            if [ -n "$scr_w" ] && [ -n "$scr_h" ] && [ ! -f "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" ] && [ ! -f /tmp/syed-icons-ordered.done ]; then
               write_desktop_icon_order "${scr_w}x${scr_h}"
             fi
             xfdesktop --reload 2>/dev/null || true
@@ -1703,7 +1722,9 @@ jobs:
               fi
             done
           } > "$HOME/.config/xfce4/desktop/icons.screen0-1280x720.rc"
+          cp "$HOME/.config/xfce4/desktop/icons.screen0-1280x720.rc" "$HOME/.config/xfce4/desktop/icons.screen0-1280x674.rc"
           cp "$HOME/.config/xfce4/desktop/icons.screen0-1280x720.rc" "$HOME/.config/xfce4/desktop/icons.screen0.rc"
+          cp "$HOME/.config/xfce4/desktop/icons.screen0-1280x720.rc" "$HOME/.config/xfce4/desktop/icons.screen.latest.rc"
 
           # Start virtual PulseAudio sound card at 100% full volume (unmuted) BEFORE starting desktop & Chrome
           export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
