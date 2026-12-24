@@ -784,15 +784,35 @@ jobs:
             min-height: 1px;
           }
 
-          /* White tooltips matching Video 1 ("Access the Internet") */
-          tooltip, tooltip.background {
+          /* White tooltips with crisp solid black text & zero inherited desktop shadow */
+          tooltip,
+          tooltip.background,
+          tooltip box,
+          tooltip label,
+          tooltip *,
+          .tooltip,
+          .tooltip label,
+          .tooltip *,
+          #gtk-tooltip,
+          #gtk-tooltip label,
+          window.tooltip,
+          window.tooltip label,
+          XfdesktopIconView tooltip,
+          XfdesktopIconView tooltip label,
+          XfdesktopIconView.view tooltip,
+          XfdesktopIconView.view tooltip label {
+            color: #000000;
+            text-shadow: none;
+          }
+          tooltip, tooltip.background, .tooltip, #gtk-tooltip {
             background-color: #ffffff;
-            color: #18181b;
-            border: 1px solid rgba(15, 23, 42, 0.16);
+            color: #000000;
+            border: 1px solid rgba(15, 23, 42, 0.22);
             border-radius: 8px;
-            padding: 4px 9px;
+            padding: 5px 10px;
             font-size: 11.5px;
-            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
+            font-weight: 500;
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
           }
 
           /* Crisp white Windows-11 style File Explorer (Thunar) matching Video 1 */
@@ -1273,7 +1293,7 @@ jobs:
             rc_body+="[xfdesktop-version-4.10.3+-rcfile_format]"$'\n'
             rc_body+="4.10.3+=true"$'\n\n'
             local row=0
-            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop" "Files.desktop" "Terminal.desktop"; do
+            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
               if [ -f "$HOME/Desktop/${icon_name}" ]; then
                 rc_body+="[$HOME/Desktop/${icon_name}]"$'\n'
                 rc_body+="row=${row}"$'\n'
@@ -1305,7 +1325,8 @@ jobs:
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
 
-            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop" "Files.desktop" "Terminal.desktop"; do
+            rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop" 2>/dev/null || true
+            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
               trust_desktop_icon "$HOME/Desktop/${icon_name}"
             done
 
@@ -1481,8 +1502,8 @@ jobs:
           EOF
           chmod +x "$HOME/.vnc/xstartup"
 
-          # Create clean clickable Desktop shortcuts in EXACT Windows-11 order: Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge -> Files -> Terminal
-          rm -f "$HOME/.local/share/applications/syed-chrome.desktop"
+          # Create ONLY the 4 requested clickable Desktop shortcuts in EXACT order: Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge
+          rm -f "$HOME/.local/share/applications/syed-chrome.desktop" "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
           cat << EOF > "$HOME/Desktop/Recycle Bin.desktop"
           [Desktop Entry]
           Version=1.0
@@ -1657,65 +1678,20 @@ jobs:
           EOF
           fi
 
-          cat << EOF > "$HOME/Desktop/Files.desktop"
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=Files
-          Comment=Browse folders and files
-          Exec=$LAUNCH_BIN thunar
-          Icon=$WIN_ICON_DIR/syed-win11-explorer.svg
-          Terminal=false
-          StartupNotify=true
-          Categories=System;FileManager;
-          Actions=Desktop;Downloads;Documents;Pictures;Music;Videos;
-
-          [Desktop Action Desktop]
-          Name=Desktop
-          Exec=sh -c 'exec thunar "$HOME/Desktop"'
-
-          [Desktop Action Downloads]
-          Name=Downloads
-          Exec=sh -c 'exec thunar "$HOME/Downloads"'
-
-          [Desktop Action Documents]
-          Name=Documents
-          Exec=sh -c 'exec thunar "$HOME/Documents"'
-
-          [Desktop Action Pictures]
-          Name=Pictures
-          Exec=sh -c 'exec thunar "$HOME/Pictures"'
-
-          [Desktop Action Music]
-          Name=Music
-          Exec=sh -c 'exec thunar "$HOME/Music"'
-
-          [Desktop Action Videos]
-          Name=Videos
-          Exec=sh -c 'exec thunar "$HOME/Videos"'
-          EOF
-
-          cat << EOF > "$HOME/Desktop/Terminal.desktop"
-          [Desktop Entry]
-          Version=1.0
-          Type=Application
-          Name=Terminal
-          Comment=Open Terminal
-          Exec=$LAUNCH_BIN xfce4-terminal
-          Icon=utilities-terminal
-          Terminal=false
-          StartupNotify=true
-          Categories=System;TerminalEmulator;
-          EOF
+          rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
+          # Stagger timestamps so even fallback auto-placement puts Recycle Bin at row 0 -> Firefox -> Google Chrome -> Microsoft Edge
+          for _f in "Microsoft Edge.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop"; do
+            [ -f "$HOME/Desktop/${_f}" ] && touch "$HOME/Desktop/${_f}" && sleep 0.05
+          done
 
           chmod 755 "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
-          # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts so Chrome is NEVER pushed to the bottom
+          # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts (exact 4 icons top-to-bottom)
           mkdir -p "$HOME/.config/xfce4/desktop"
           {
             printf "[xfdesktop-version-4.10.3+-rcfile_format]\n4.10.3+=true\n\n"
             _row=0
-            for _icon in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop" "Files.desktop" "Terminal.desktop"; do
+            for _icon in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop"; do
               if [ -f "$HOME/Desktop/${_icon}" ]; then
                 printf "[%s]\nrow=%d\ncol=0\n\n" "$HOME/Desktop/${_icon}" "$_row"
                 _row=$((_row + 1))
