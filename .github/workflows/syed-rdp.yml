@@ -278,23 +278,27 @@ jobs:
                       dx, dy = (x + 0.5) - cx, (y + 0.5) - cy
                       d = math.hypot(dx, dy)
                       ring_d = abs(d - rad)
-                      if ring_d > thick + 1.4:
+                      if ring_d > thick + 1.6:
                           continue
                       idx = (y * size + x) * 4
-                      # Soft frosted ring base
-                      base_aa = max(0.0, min(1.0, (thick + 0.75 - ring_d)))
+                      # Crisp subtle outer contrast halo so the blue circle pops on both light and dark screens
+                      halo_aa = max(0.0, min(1.0, (thick + 1.25 - ring_d)))
+                      if halo_aa > 0:
+                          blend_px(buf, idx, 0.02, 0.14, 0.30, halo_aa * 0.42)
+                      # Vibrant solid Windows-11 #0078D4 blue donut ring base
+                      base_aa = max(0.0, min(1.0, (thick + 0.65 - ring_d)))
                       if base_aa > 0:
-                          blend_px(buf, idx, 0.72, 0.86, 0.99, base_aa * 0.58)
-                      # Rotating glowing blue Windows-11 progress arc
+                          blend_px(buf, idx, 0.0, 0.47, 0.84, base_aa * 0.96)
+                      # Bright cyan-to-ice-white rotating spinner arc inside the blue donut
                       ang = (math.atan2(dy, dx) - phase) % (2.0 * math.pi)
-                      arc_len = 2.0 * math.pi * 0.42
+                      arc_len = 2.0 * math.pi * 0.38
                       if ang <= arc_len:
                           t = ang / arc_len
-                          glow_aa = max(0.0, min(1.0, (thick + 0.95 - ring_d)))
-                          r = 0.0 + 0.15 * t
-                          g = 0.42 + 0.34 * t
-                          b = 0.85 + 0.15 * t
-                          blend_px(buf, idx, r, g, b, glow_aa * (0.45 + 0.55 * t))
+                          glow_aa = max(0.0, min(1.0, (thick + 0.55 - ring_d)))
+                          r = 0.12 + 0.78 * (t ** 1.4)
+                          g = 0.68 + 0.28 * (t ** 1.1)
+                          b = 1.0
+                          blend_px(buf, idx, r, g, b, glow_aa * (0.28 + 0.72 * t))
 
           def pack_xcursor(path, entries):
               # entries: list of (size, xhot, yhot, delay_ms, rgba_bytes)
@@ -346,9 +350,9 @@ jobs:
                   for fi in range(frames):
                       buf = [0.0] * (sz * sz * 4)
                       render_arrow(buf, sz)
-                      # Glowing blue circular ring positioned right next to arrow tip just like Windows 11
-                      render_ring(buf, sz, 16.8 * sc, 7.6 * sc, 4.4 * sc, 1.35 * sc, fi * (2.0 * math.pi / frames))
-                      entries.append((sz, int(round(3 * sc)), int(round(2 * sc)), 60, buf_to_bgra_premul(buf, sz)))
+                      # Bold vibrant solid blue circular ring right beside arrow tip (matches Windows 11)
+                      render_ring(buf, sz, 16.5 * sc, 8.0 * sc, 4.7 * sc, 1.8 * sc, fi * (2.0 * math.pi / frames))
+                      entries.append((sz, int(round(3 * sc)), int(round(2 * sc)), 55, buf_to_bgra_premul(buf, sz)))
               return entries
 
           def build_watch():
@@ -358,7 +362,7 @@ jobs:
                   sc = sz / 24.0
                   for fi in range(frames):
                       buf = [0.0] * (sz * sz * 4)
-                      render_ring(buf, sz, sz / 2.0, sz / 2.0, 6.8 * sc, 1.9 * sc, fi * (2.0 * math.pi / frames))
+                      render_ring(buf, sz, sz / 2.0, sz / 2.0, 6.8 * sc, 2.1 * sc, fi * (2.0 * math.pi / frames))
                       entries.append((sz, sz // 2, sz // 2, 60, buf_to_bgra_premul(buf, sz)))
               return entries
 
@@ -391,6 +395,71 @@ jobs:
           if [ -d "$HOME/.icons/SYED-Win11-Cursor/cursors" ]; then
             CURSOR_THEME="SYED-Win11-Cursor"
           fi
+
+          # Instant non-blocking app launcher wrapper that displays the animated white arrow + glowing blue ring (left_ptr_watch) on every click
+          mkdir -p "$HOME/.local/bin"
+          cat << 'PYLAUNCH' > "$HOME/.local/bin/syed-launch"
+          #!/usr/bin/env python3
+          import ctypes, ctypes.util, os, subprocess, sys, time
+
+          def set_cursor(name: str):
+              try:
+                  os.environ.setdefault("DISPLAY", ":1")
+                  home = os.path.expanduser("~")
+                  os.environ.setdefault("XCURSOR_PATH", f"{home}/.icons:{home}/.local/share/icons:/usr/share/icons")
+                  os.environ.setdefault("XCURSOR_THEME", "SYED-Win11-Cursor")
+                  os.environ.setdefault("XCURSOR_SIZE", "24")
+                  libx11_name = ctypes.util.find_library("X11") or "libX11.so.6"
+                  libxc_name = ctypes.util.find_library("Xcursor") or "libXcursor.so.1"
+                  x11 = ctypes.CDLL(libx11_name)
+                  xc = ctypes.CDLL(libxc_name)
+                  x11.XOpenDisplay.restype = ctypes.c_void_p
+                  x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+                  x11.XDefaultRootWindow.restype = ctypes.c_ulong
+                  x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+                  xc.XcursorLibraryLoadCursor.restype = ctypes.c_ulong
+                  xc.XcursorLibraryLoadCursor.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+                  x11.XDefineCursor.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+                  x11.XFlush.argtypes = [ctypes.c_void_p]
+                  x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+                  dpy = x11.XOpenDisplay(None)
+                  if not dpy:
+                      return False
+                  try:
+                      root = x11.XDefaultRootWindow(dpy)
+                      cur = xc.XcursorLibraryLoadCursor(dpy, name.encode("ascii"))
+                      if cur:
+                          x11.XDefineCursor(dpy, root, cur)
+                          x11.XFlush(dpy)
+                          return True
+                  finally:
+                      x11.XCloseDisplay(dpy)
+              except Exception:
+                  pass
+              return False
+
+          if len(sys.argv) < 2:
+              sys.exit(0)
+
+          # Show glowing blue spinner beside arrow immediately (non-blocking)
+          if not set_cursor("left_ptr_watch"):
+              subprocess.Popen(["xsetroot", "-cursor_name", "left_ptr_watch"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+          # Launch real app instantaneously
+          env = os.environ.copy()
+          env.setdefault("PULSE_SERVER", "unix:/tmp/pulse-syed.sock")
+          try:
+              subprocess.Popen(sys.argv[1:], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+          except Exception:
+              pass
+
+          # Keep spinner visible smoothly for 1.8s, then restore crisp white arrow
+          time.sleep(1.8)
+          if not set_cursor("left_ptr"):
+              subprocess.Popen(["xsetroot", "-cursor_name", "left_ptr"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          PYLAUNCH
+          chmod +x "$HOME/.local/bin/syed-launch"
+          LAUNCH_BIN="$HOME/.local/bin/syed-launch"
 
           # Generate crisp light Windows-11 xfwm4 window decoration theme with bright red close (x) hover
           python3 - "$HOME/.themes/SYED-Win11/xfwm4" << 'PYWIN'
@@ -594,9 +663,13 @@ jobs:
           .xfce4-panel .tasklist button:checked,
           .xfce4-panel button:checked,
           .xfce4-panel button:active {
-            background-color: rgba(255, 255, 255, 0.88);
+            background-color: rgba(255, 255, 255, 0.90);
+            background-image: linear-gradient(to bottom, #0067c0 0px, #0067c0 3px, transparent 3px, transparent 4px);
+            background-size: 16px 4px;
+            background-position: center bottom;
+            background-repeat: no-repeat;
             border-color: rgba(15, 23, 42, 0.08);
-            box-shadow: inset 0 -3px 0 #0067c0;
+            box-shadow: none;
             color: #0f172a;
           }
           .xfce4-panel #whiskermenu-button,
@@ -625,16 +698,16 @@ jobs:
             padding: 0;
           }
 
-          /* Crisp desktop icons with readable shadowed labels & rounded Windows-11 hover/select box */
+          /* Compact crisp Windows-11 desktop icons with tight spacing & shadowed labels */
           XfdesktopIconView.view {
             background: transparent;
             color: #ffffff;
             text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92), 0 0 6px rgba(0, 0, 0, 0.65);
             font-weight: 600;
-            font-size: 11.5px;
-            -XfdesktopIconView-cell-spacing: 8;
-            -XfdesktopIconView-cell-padding: 6;
-            -XfdesktopIconView-cell-text-width-proportion: 2.2;
+            font-size: 10.5px;
+            -XfdesktopIconView-cell-spacing: 1;
+            -XfdesktopIconView-cell-padding: 2;
+            -XfdesktopIconView-cell-text-width-proportion: 1.55;
             -XfdesktopIconView-label-alpha: 0;
           }
           XfdesktopIconView.view:hover {
@@ -880,7 +953,7 @@ jobs:
               </property>
             </property>
             <property name="desktop-icons" type="empty">
-              <property name="icon-size" type="uint" value="52"/>
+              <property name="icon-size" type="uint" value="44"/>
               <property name="single-click" type="bool" value="false"/>
               <property name="show-tooltips" type="bool" value="true"/>
               <property name="file-icons" type="empty">
@@ -969,25 +1042,25 @@ jobs:
           Exec=sh -c 'exec thunar "$HOME/Videos"'
           EOF
 
-          cat << 'EOF' > "$HOME/.config/xfce4/panel/launcher-5/chrome.desktop"
+          cat << EOF > "$HOME/.config/xfce4/panel/launcher-5/chrome.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Google Chrome
           Comment=Access the Internet
-          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
+          Exec=$LAUNCH_BIN google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
           Icon=google-chrome
           Terminal=false
           StartupNotify=true
           EOF
 
-          cat << 'EOF' > "$HOME/.config/xfce4/panel/launcher-6/terminal.desktop"
+          cat << EOF > "$HOME/.config/xfce4/panel/launcher-6/terminal.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Terminal
           Comment=Open Terminal
-          Exec=xfce4-terminal
+          Exec=$LAUNCH_BIN xfce4-terminal
           Icon=utilities-terminal
           Terminal=false
           StartupNotify=true
@@ -1004,13 +1077,13 @@ jobs:
           Type=Application
           Name=Firefox
           Comment=Fast and private web browsing
-          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $FIREFOX_BIN
+          Exec=$LAUNCH_BIN $FIREFOX_BIN
           Icon=$FIREFOX_ICON
           Terminal=false
           StartupNotify=true
           EOF
-            PANEL_EXTRA_IDS="$PANEL_EXTRA_IDS<value type="int" value="12"/>"
-            PANEL_EXTRA_PLUGINS="$PANEL_EXTRA_PLUGINS<property name="plugin-12" type="string" value="launcher"><property name="items" type="array"><value type="string" value="firefox.desktop"/></property></property>"
+            PANEL_EXTRA_IDS="${PANEL_EXTRA_IDS}"'<value type="int" value="12"/>'
+            PANEL_EXTRA_PLUGINS="${PANEL_EXTRA_PLUGINS}"'<property name="plugin-12" type="string" value="launcher"><property name="items" type="array"><value type="string" value="firefox.desktop"/></property></property>'
             FAV_LIST="$FAV_LIST,firefox.desktop"
           fi
 
@@ -1021,23 +1094,23 @@ jobs:
           Type=Application
           Name=Microsoft Edge
           Comment=Browse the web with Microsoft Edge
-          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $EDGE_BIN --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage
+          Exec=$LAUNCH_BIN $EDGE_BIN --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage
           Icon=$EDGE_ICON
           Terminal=false
           StartupNotify=true
           EOF
-            PANEL_EXTRA_IDS="$PANEL_EXTRA_IDS<value type="int" value="13"/>"
-            PANEL_EXTRA_PLUGINS="$PANEL_EXTRA_PLUGINS<property name="plugin-13" type="string" value="launcher"><property name="items" type="array"><value type="string" value="edge.desktop"/></property></property>"
+            PANEL_EXTRA_IDS="${PANEL_EXTRA_IDS}"'<value type="int" value="13"/>'
+            PANEL_EXTRA_PLUGINS="${PANEL_EXTRA_PLUGINS}"'<property name="plugin-13" type="string" value="launcher"><property name="items" type="array"><value type="string" value="edge.desktop"/></property></property>'
             FAV_LIST="$FAV_LIST,microsoft-edge.desktop"
           fi
 
           FAV_LIST="$FAV_LIST,thunar.desktop,xfce4-terminal.desktop,xfce-settings-manager.desktop"
 
-          # Modern Windows-11 Whisker Start Menu layout (Search bar + Pinned icon grid + User & Power footer matching Video 1)
+          # Modern Windows-11 Whisker Start Menu layout (Search bar at TOP + Pinned icon grid + "Start" hover tooltip)
           cat << EOF > "$HOME/.config/xfce4/panel/whiskermenu-2.rc"
           favorites=$FAV_LIST
           recent=
-          button-title=
+          button-title=Start
           button-icon=$WIN_ICON_DIR/syed-win11-start.svg
           button-single-row=true
           show-button-title=false
@@ -1049,10 +1122,10 @@ jobs:
           category-icon-size=1
           view-mode=0
           hover-switch-category=true
-          position-search-alternate=true
-          position-commands-alternate=true
+          position-search-alternate=false
+          position-commands-alternate=false
           position-categories-alternate=true
-          position-profile-alternate=true
+          position-profile-alternate=false
           stay-on-focus-out=false
           show-command-settings=true
           show-command-lockscreen=false
@@ -1182,6 +1255,16 @@ jobs:
             fi
           }
 
+          trust_desktop_icon() {
+            local f="$1"
+            [ -f "$f" ] || return 0
+            chmod 755 "$f" 2>/dev/null || true
+            local sum
+            sum=$(sha256sum "$f" 2>/dev/null | awk '{print $1}' || true)
+            gio set -t string "$f" metadata::trusted true 2>/dev/null || gio set "$f" metadata::trusted true 2>/dev/null || true
+            [ -n "$sum" ] && gio set -t string "$f" metadata::xfce-exe-checksum "$sum" 2>/dev/null || true
+          }
+
           write_desktop_icon_order() {
             local res_tag="${1:-1280x720}"
             local rc_dir="$HOME/.config/xfce4/desktop"
@@ -1206,6 +1289,10 @@ jobs:
             ensure_dbus
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
+
+            for icon_name in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "Microsoft Edge.desktop" "Files.desktop" "Terminal.desktop"; do
+              trust_desktop_icon "$HOME/Desktop/${icon_name}"
+            done
 
             xfconf-query -c xfce4-desktop -p /backdrop/single-workspace-mode -n -t bool -s true 2>/dev/null || true
             xfconf-query -c xfce4-desktop -p /backdrop/single-workspace-number -n -t int -s 0 2>/dev/null || true
@@ -1236,13 +1323,16 @@ jobs:
             cur_r=$(xrandr --display "$DISPLAY" 2>/dev/null | awk '/current /{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1) "x" $(i+3); exit}}')
             [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r"
             write_desktop_icon_order "1280x720"
-            xfdesktop --reload 2>/dev/null || true
-            gio set "$HOME/Desktop/Recycle Bin.desktop" metadata::trusted true 2>/dev/null || true
-            [ -f "$HOME/Desktop/Firefox.desktop" ] && gio set "$HOME/Desktop/Firefox.desktop" metadata::trusted true 2>/dev/null || true
-            gio set "$HOME/Desktop/Google Chrome.desktop" metadata::trusted true 2>/dev/null || true
-            [ -f "$HOME/Desktop/Microsoft Edge.desktop" ] && gio set "$HOME/Desktop/Microsoft Edge.desktop" metadata::trusted true 2>/dev/null || true
-            gio set "$HOME/Desktop/Files.desktop" metadata::trusted true 2>/dev/null || true
-            gio set "$HOME/Desktop/Terminal.desktop" metadata::trusted true 2>/dev/null || true
+            if [ ! -f /tmp/syed-icons-ordered.done ] && pgrep -x xfdesktop >/dev/null 2>&1; then
+              touch /tmp/syed-icons-ordered.done
+              xfdesktop --quit 2>/dev/null || pkill -x xfdesktop 2>/dev/null || true
+              sleep 0.25
+              [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r"
+              write_desktop_icon_order "1280x720"
+              nohup env DISPLAY="$DISPLAY" xfdesktop >/dev/null 2>&1 &
+            else
+              xfdesktop --reload 2>/dev/null || true
+            fi
           }
 
           # Run initial wallpaper/icon trust setup immediately + gentle background retries while watching resolution changes
@@ -1380,37 +1470,150 @@ jobs:
           Type=Application
           Name=Recycle Bin
           Comment=Contains deleted files and folders
-          Exec=thunar trash:///
+          Exec=$LAUNCH_BIN thunar trash:///
           Icon=$WIN_ICON_DIR/syed-win11-recycle.svg
           Terminal=false
           StartupNotify=true
           Categories=System;Utility;
           EOF
 
-          cat << 'EOF' > "$HOME/Desktop/Google Chrome.desktop"
+          # Create tiny Windows-11 shortcut arrow badge (↗) SVG wrapper over real system browser icons (Desktop shortcuts only)
+          cat << 'PYBADGE' > "$HOME/.local/bin/syed-make-badged-icon"
+          #!/usr/bin/env python3
+          import base64, os, sys
+
+          if len(sys.argv) < 4:
+              sys.exit(1)
+
+          icon_name = sys.argv[1].strip()
+          out_svg = sys.argv[2].strip()
+          kind = sys.argv[3].strip().lower()
+
+          def find_real_icon(name, app_kind):
+              if name and os.path.isabs(name) and os.path.isfile(name):
+                  return name
+              names = [n for n in [name, app_kind] if n]
+              if app_kind == "chrome":
+                  names.extend(["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"])
+              elif app_kind == "firefox":
+                  names.extend(["firefox", "firefox-esr", "org.mozilla.firefox"])
+              elif app_kind == "edge":
+                  names.extend(["microsoft-edge", "microsoft-edge-stable", "msedge"])
+              seen = set()
+              uniq = []
+              for n in names:
+                  if n not in seen:
+                      seen.add(n)
+                      uniq.append(n)
+              direct_files = []
+              if app_kind == "chrome":
+                  direct_files = [
+                      "/opt/google/chrome/product_logo_128.png",
+                      "/opt/google/chrome/product_logo_256.png",
+                      "/opt/google/chrome/product_logo_64.png",
+                      "/opt/google/chrome/product_logo_48.png",
+                  ]
+              elif app_kind == "edge":
+                  direct_files = [
+                      "/opt/microsoft/msedge/product_logo_128.png",
+                      "/opt/microsoft/msedge/product_logo_256.png",
+                      "/opt/microsoft/msedge/product_logo_64.png",
+                      "/opt/microsoft/msedge/product_logo_48.png",
+                  ]
+              elif app_kind == "firefox":
+                  direct_files = [
+                      "/usr/lib/firefox/browser/chrome/icons/default/default128.png",
+                      "/usr/lib/firefox/browser/chrome/icons/default/default64.png",
+                      "/usr/lib/firefox/browser/chrome/icons/default/default48.png",
+                      "/snap/firefox/current/default256.png",
+                  ]
+              for p in direct_files:
+                  if os.path.isfile(p):
+                      return p
+              roots = [
+                  "/usr/share/icons/Papirus-Light/64x64/apps",
+                  "/usr/share/icons/Papirus-Light/48x48/apps",
+                  "/usr/share/icons/Papirus/64x64/apps",
+                  "/usr/share/icons/Papirus/48x48/apps",
+                  "/usr/share/icons/hicolor/scalable/apps",
+                  "/usr/share/icons/hicolor/128x128/apps",
+                  "/usr/share/icons/hicolor/256x256/apps",
+                  "/usr/share/icons/hicolor/64x64/apps",
+                  "/usr/share/icons/hicolor/48x48/apps",
+                  "/usr/share/pixmaps",
+              ]
+              for root in roots:
+                  if not os.path.isdir(root):
+                      continue
+                  for n in uniq:
+                      for ext in (".svg", ".png", ".xpm"):
+                          cand = os.path.join(root, n + ext)
+                          if os.path.isfile(cand) and not ext == ".xpm":
+                              return cand
+              return ""
+
+          src = find_real_icon(icon_name, kind)
+          if not src:
+              sys.exit(2)
+
+          with open(src, "rb") as f:
+              raw = f.read()
+          mime = "image/svg+xml" if src.lower().endswith(".svg") else "image/png"
+          b64 = base64.b64encode(raw).decode("ascii")
+
+          svg = (
+              '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+              '<defs><filter id="sh" x="-20%" y="-20%" width="140%" height="140%">'
+              '<feDropShadow dx="0" dy="0.8" stdDeviation="0.9" flood-color="#0f172a" flood-opacity="0.32"/>'
+              '</filter></defs>'
+              f'<image href="data:{mime};base64,{b64}" x="2" y="2" width="60" height="60" preserveAspectRatio="xMidYMid meet"/>'
+              '<g filter="url(#sh)">'
+              '<rect x="2" y="42" width="20" height="20" rx="3.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1.1"/>'
+              '<path d="M6.8 57.5 C7.0 51.8 10.6 48.6 15.8 48.4" fill="none" stroke="#0067c0" stroke-width="2.4" stroke-linecap="round"/>'
+              '<path d="M12.3 45.8 L17.3 48.4 L13.1 52.3" fill="none" stroke="#0067c0" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>'
+              '</g></svg>'
+          )
+          os.makedirs(os.path.dirname(out_svg), exist_ok=True)
+          with open(out_svg, "w", encoding="utf-8") as f:
+              f.write(svg)
+          print(out_svg)
+          PYBADGE
+          chmod +x "$HOME/.local/bin/syed-make-badged-icon"
+
+          CHROME_DESK_ICON="google-chrome"
+          _cb=$(python3 "$HOME/.local/bin/syed-make-badged-icon" "google-chrome" "$WIN_ICON_DIR/syed-desk-chrome.svg" "chrome" 2>/dev/null || true)
+          [ -n "$_cb" ] && [ -f "$_cb" ] && CHROME_DESK_ICON="$_cb"
+
+          cat << EOF > "$HOME/Desktop/Google Chrome.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Google Chrome
           Comment=Access the Internet
-          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
+          Exec=$LAUNCH_BIN google-chrome --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter
           Icon=google-chrome
           Terminal=false
           StartupNotify=true
           Categories=Network;WebBrowser;
           EOF
-          # Override system google-chrome.desktop directly so Start Menu never shows duplicate Chrome icons
+          # Override system google-chrome.desktop directly with the clean unbadged icon so Start Menu never shows duplicates or arrows
           cp "$HOME/Desktop/Google Chrome.desktop" "$HOME/.local/share/applications/google-chrome.desktop"
+          if [ "$CHROME_DESK_ICON" != "google-chrome" ]; then
+            sed -i "s|^Icon=.*|Icon=$CHROME_DESK_ICON|" "$HOME/Desktop/Google Chrome.desktop"
+          fi
 
           if [ -n "$FIREFOX_BIN" ]; then
+            FIREFOX_DESK_ICON="$FIREFOX_ICON"
+            _fb=$(python3 "$HOME/.local/bin/syed-make-badged-icon" "$FIREFOX_ICON" "$WIN_ICON_DIR/syed-desk-firefox.svg" "firefox" 2>/dev/null || true)
+            [ -n "$_fb" ] && [ -f "$_fb" ] && FIREFOX_DESK_ICON="$_fb"
             cat << EOF > "$HOME/Desktop/Firefox.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Firefox
           Comment=Fast and private web browsing
-          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $FIREFOX_BIN
-          Icon=$FIREFOX_ICON
+          Exec=$LAUNCH_BIN $FIREFOX_BIN
+          Icon=$FIREFOX_DESK_ICON
           Terminal=false
           StartupNotify=true
           Categories=Network;WebBrowser;
@@ -1418,14 +1621,17 @@ jobs:
           fi
 
           if [ -n "$EDGE_BIN" ]; then
+            EDGE_DESK_ICON="$EDGE_ICON"
+            _eb=$(python3 "$HOME/.local/bin/syed-make-badged-icon" "$EDGE_ICON" "$WIN_ICON_DIR/syed-desk-edge.svg" "edge" 2>/dev/null || true)
+            [ -n "$_eb" ] && [ -f "$_eb" ] && EDGE_DESK_ICON="$_eb"
             cat << EOF > "$HOME/Desktop/Microsoft Edge.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Microsoft Edge
           Comment=Browse the web with Microsoft Edge
-          Exec=env PULSE_SERVER=unix:/tmp/pulse-syed.sock $EDGE_BIN --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage
-          Icon=$EDGE_ICON
+          Exec=$LAUNCH_BIN $EDGE_BIN --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage
+          Icon=$EDGE_DESK_ICON
           Terminal=false
           StartupNotify=true
           Categories=Network;WebBrowser;
@@ -1438,7 +1644,7 @@ jobs:
           Type=Application
           Name=Files
           Comment=Browse folders and files
-          Exec=thunar
+          Exec=$LAUNCH_BIN thunar
           Icon=$WIN_ICON_DIR/syed-win11-explorer.svg
           Terminal=false
           StartupNotify=true
@@ -1470,20 +1676,20 @@ jobs:
           Exec=sh -c 'exec thunar "$HOME/Videos"'
           EOF
 
-          cat << 'EOF' > "$HOME/Desktop/Terminal.desktop"
+          cat << EOF > "$HOME/Desktop/Terminal.desktop"
           [Desktop Entry]
           Version=1.0
           Type=Application
           Name=Terminal
           Comment=Open Terminal
-          Exec=xfce4-terminal
+          Exec=$LAUNCH_BIN xfce4-terminal
           Icon=utilities-terminal
           Terminal=false
           StartupNotify=true
           Categories=System;TerminalEmulator;
           EOF
 
-          chmod +x "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
+          chmod 755 "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
           # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts so Chrome is NEVER pushed to the bottom
           mkdir -p "$HOME/.config/xfce4/desktop"
