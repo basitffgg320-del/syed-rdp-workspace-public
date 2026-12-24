@@ -2275,10 +2275,22 @@ jobs:
           fi
 
           rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
-          # Stagger timestamps so even fallback auto-placement puts Microsoft Edge -> This PC -> Google Chrome -> Firefox -> Recycle Bin
+          # Guarantee exact top-to-bottom order (Microsoft Edge -> This PC -> Google Chrome -> Firefox -> Recycle Bin)
+          # across readdir/inode order, mtime descending order, AND icons.screen*.rc/yaml!
+          _DTMP=$(mktemp -d /tmp/syed-desk-order.XXXXXX)
           for _f in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "This PC.desktop" "Microsoft Edge.desktop"; do
-            [ -f "$HOME/Desktop/${_f}" ] && touch "$HOME/Desktop/${_f}" && sleep 0.05
+            [ -f "$HOME/Desktop/${_f}" ] && mv "$HOME/Desktop/${_f}" "$_DTMP/${_f}"
           done
+          _NOW=$(date +%s)
+          _OFF=40
+          for _f in "Recycle Bin.desktop" "Firefox.desktop" "Google Chrome.desktop" "This PC.desktop" "Microsoft Edge.desktop"; do
+            if [ -f "$_DTMP/${_f}" ]; then
+              cp "$_DTMP/${_f}" "$HOME/Desktop/${_f}"
+              touch -d "@$((_NOW - _OFF))" "$HOME/Desktop/${_f}" 2>/dev/null || true
+              _OFF=$((_OFF - 10))
+            fi
+          done
+          rm -rf "$_DTMP"
 
           chmod 755 "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
