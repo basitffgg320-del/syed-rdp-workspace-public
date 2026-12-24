@@ -43,8 +43,8 @@ jobs:
           PKGS="xfce4 xfce4-settings xfce4-terminal thunar dbus-x11 shared-mime-info libgdk-pixbuf2.0-bin librsvg2-common xfonts-base x11-xserver-utils tigervnc-standalone-server tigervnc-tools feh wmctrl pulseaudio pulseaudio-utils fonts-liberation fonts-dejavu-core adwaita-icon-theme gnome-themes-extra"
 
           install_stack() {
-            timeout 35 sudo apt-get $APT_OPTS update -qq && \
-              timeout 120 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
+            timeout 25 sudo apt-get $APT_OPTS update -qq && \
+              timeout 75 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
           }
 
           if ! install_stack; then
@@ -53,18 +53,18 @@ jobs:
             sudo rm -f /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock 2>/dev/null || true
             sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
             sudo sed -i 's|http://azure\.archive\.ubuntu\.com/ubuntu|http://archive.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list 2>/dev/null || true
-            sudo apt-get $APT_OPTS update -qq || true
-            sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
+            timeout 25 sudo apt-get $APT_OPTS update -qq || true
+            timeout 75 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
           fi
 
-          # Lightweight Windows-11 UI pack (colorful Papirus icons, Whisker Start Menu, white notifications, DMZ-White cursor, gvfs Trash) — non-fatal so boot always succeeds
-          UI_PKGS="papirus-icon-theme xfce4-whiskermenu-plugin xfce4-notifyd dmz-cursor-theme gvfs"
-          timeout 75 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $UI_PKGS || true
+          # Ultra-light Windows-11 extras only (Whisker Start Menu, white notifications, gvfs Trash) — skip heavy papirus-icon-theme so boot stays ~20-25s
+          UI_PKGS="xfce4-whiskermenu-plugin xfce4-notifyd gvfs"
+          timeout 25 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $UI_PKGS || true
 
           wait "$CF_DL_PID" || true
           if [ ! -x /tmp/cloudflared ]; then
             echo "Retrying cloudflared download..."
-            curl -fsSL --connect-timeout 10 --max-time 35 --retry 3 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
+            curl -fsSL --connect-timeout 10 --max-time 30 --retry 2 --retry-delay 1 https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /tmp/cloudflared && chmod +x /tmp/cloudflared || rm -f /tmp/cloudflared
           fi
 
       - name: Configure Modern HD Desktop & Live Tunnel
