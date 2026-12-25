@@ -130,9 +130,10 @@ jobs:
             sudo cp "$GITHUB_WORKSPACE/wallpaper-blue.png" "$SYS_WALL_BLUE" 2>/dev/null || true
             sudo chmod 644 "$SYS_WALL_BLUE" 2>/dev/null || true
           fi
+          # Remove all stock/duplicate XFCE backdrops so Desktop Settings shows ONLY 2 wallpapers (Red & Blue)
           for stock in /usr/share/backgrounds/xfce/*; do
-            if [ -f "$stock" ] && [ "$stock" != "$SYS_WALL" ] && [ "$stock" != "$SYS_WALL_BLUE" ]; then
-              sudo cp "$WALL_DEST" "$stock" 2>/dev/null || true
+            if { [ -e "$stock" ] || [ -L "$stock" ]; } && [ "$stock" != "$SYS_WALL" ] && [ "$stock" != "$SYS_WALL_BLUE" ]; then
+              sudo rm -f "$stock" 2>/dev/null || true
             fi
           done
 
@@ -1556,7 +1557,12 @@ jobs:
                   sleep 0.2
                 done
                 [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r" || write_desktop_icon_order "1280x720"
-                nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" xfdesktop >/dev/null 2>&1 &
+                _SHIM="$HOME/.local/lib/syed-trash-shim.so"
+                if [ -f "$_SHIM" ]; then
+                  nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" LD_PRELOAD="$_SHIM" /usr/bin/xfdesktop >/dev/null 2>&1 &
+                else
+                  nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" xfdesktop >/dev/null 2>&1 &
+                fi
               else
                 [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r" || write_desktop_icon_order "1280x720"
               fi
@@ -1669,6 +1675,7 @@ jobs:
           unset SESSION_MANAGER
           unset DBUS_SESSION_BUS_ADDRESS
           export DISPLAY="${DISPLAY:-:1}"
+          export PATH="/usr/local/bin:$PATH"
           export XKL_XMODMAP_DISABLE=1
           export DESKTOP_SESSION=xfce
           export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
@@ -2072,10 +2079,174 @@ jobs:
           SYEDDELBIN
           chmod +x "$HOME/.local/bin/syed-delete-to-bin"
 
+          # Build tiny scoped LD_PRELOAD shim (syed-trash-shim.so) so clicking "Delete" on Desktop (xfdesktop) OR in File Explorer (Thunar)
+          # moves user files/folders straight into Recycle Bin (trash:///) just like real Windows 11, while Delete INSIDE Recycle Bin deletes permanently!
+          mkdir -p "$HOME/.local/lib" "$HOME/.config/xfce4/xfdesktop"
+          cat << 'SYEDSHIMC' > "$HOME/.local/lib/syed-trash-shim.c"
+          #define _GNU_SOURCE
+          #include <dlfcn.h>
+          #include <errno.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <unistd.h>
+
+          typedef void *GFilePtr;
+          typedef int (*g_file_delete_fn)(GFilePtr, void *, void **);
+          typedef int (*g_file_trash_fn)(GFilePtr, void *, void **);
+          typedef char *(*g_file_get_path_fn)(GFilePtr);
+          typedef char *(*g_file_get_uri_fn)(GFilePtr);
+          typedef void (*g_free_fn)(void *);
+
+          static __thread int syed_in_shim = 0;
+
+          static int name_is_xfce_fm(const char *name) {
+            if (!name || !name[0]) return 0;
+            return (strncmp(name, "xfdesktop", 9) == 0 ||
+                    strncmp(name, "thunar", 6) == 0 ||
+                    strncmp(name, "Thunar", 6) == 0);
+          }
+
+          static int is_xfce_file_mgr(void) {
+            static int cached = -1;
+            if (cached != -1) return cached;
+            cached = 0;
+            FILE *fp = fopen("/proc/self/comm", "r");
+            if (fp) {
+              char comm[64] = {0};
+              if (fgets(comm, sizeof(comm), fp)) {
+                size_t len = strlen(comm);
+                while (len > 0 && (comm[len - 1] == '\n' || comm[len - 1] == '\r')) comm[--len] = '\0';
+                if (name_is_xfce_fm(comm)) cached = 1;
+              }
+              fclose(fp);
+            }
+            if (!cached) {
+              char exe[512] = {0};
+              ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+              if (n > 0) {
+                exe[n] = '\0';
+                const char *base = strrchr(exe, '/');
+                base = base ? (base + 1) : exe;
+                if (name_is_xfce_fm(base)) cached = 1;
+              }
+            }
+            return cached;
+          }
+
+          int g_file_delete(GFilePtr file, void *cancellable, void **error) {
+            static g_file_delete_fn real_del = NULL;
+            static g_file_trash_fn fn_trash = NULL;
+            static g_file_get_path_fn fn_path = NULL;
+            static g_file_get_uri_fn fn_uri = NULL;
+            static g_free_fn fn_free = NULL;
+
+            if (!real_del) real_del = (g_file_delete_fn)dlsym(RTLD_NEXT, "g_file_delete");
+            if (!real_del) return 0;
+            if (syed_in_shim || !file || !is_xfce_file_mgr()) {
+              return real_del(file, cancellable, error);
+            }
+
+            if (!fn_trash) fn_trash = (g_file_trash_fn)dlsym(RTLD_DEFAULT, "g_file_trash");
+            if (!fn_path) fn_path = (g_file_get_path_fn)dlsym(RTLD_DEFAULT, "g_file_get_path");
+            if (!fn_uri) fn_uri = (g_file_get_uri_fn)dlsym(RTLD_DEFAULT, "g_file_get_uri");
+            if (!fn_free) fn_free = (g_free_fn)dlsym(RTLD_DEFAULT, "g_free");
+            if (!fn_trash || !fn_path || !fn_free) {
+              return real_del(file, cancellable, error);
+            }
+
+            /* Never intercept inside Recycle Bin (trash:///) — allow permanent delete */
+            if (fn_uri) {
+              char *uri = fn_uri(file);
+              if (uri) {
+                int is_trash_uri = (strncmp(uri, "trash:", 6) == 0);
+                fn_free(uri);
+                if (is_trash_uri) {
+                  return real_del(file, cancellable, error);
+                }
+              }
+            }
+
+            char *path = fn_path(file);
+            if (!path) {
+              return real_del(file, cancellable, error);
+            }
+
+            const char *home = getenv("HOME");
+            if (!home || home[0] == '\0') {
+              fn_free(path);
+              return real_del(file, cancellable, error);
+            }
+            size_t hlen = strlen(home);
+            if (strncmp(path, home, hlen) != 0 || path[hlen] != '/') {
+              fn_free(path);
+              return real_del(file, cancellable, error);
+            }
+            const char *rel = path + hlen + 1;
+            /* Pass through dotfiles/folders (.local/share/Trash, .config, .cache, .vnc, etc.) for real delete */
+            if (rel[0] == '\0' || rel[0] == '.') {
+              fn_free(path);
+              return real_del(file, cancellable, error);
+            }
+            /* Protect core Recycle Bin shortcut from accidental deletion */
+            if (strcmp(rel, "Desktop/Recycle Bin.desktop") == 0) {
+              fn_free(path);
+              return 1;
+            }
+            fn_free(path);
+
+            syed_in_shim = 1;
+            int ok = fn_trash(file, cancellable, error);
+            int saved_errno = errno;
+            syed_in_shim = 0;
+            if (ok) {
+              int _rc = system("(\"$HOME/.local/bin/syed-sync-recycle-bin\" >/dev/null 2>&1) &");
+              (void)_rc;
+            }
+            errno = saved_errno;
+            return ok;
+          }
+          SYEDSHIMC
+          if command -v gcc >/dev/null 2>&1; then
+            gcc -shared -fPIC -O2 -o "$HOME/.local/lib/syed-trash-shim.so" "$HOME/.local/lib/syed-trash-shim.c" -ldl || echo "WARN: syed-trash-shim build failed"
+          fi
+          if [ -f "$HOME/.local/lib/syed-trash-shim.so" ]; then
+            sudo tee /usr/local/bin/xfdesktop >/dev/null << 'WRAPXFD'
+          #!/bin/bash
+          _SHIM="$HOME/.local/lib/syed-trash-shim.so"
+          if [ -f "$_SHIM" ]; then
+            exec env LD_PRELOAD="$_SHIM${LD_PRELOAD:+:$LD_PRELOAD}" /usr/bin/xfdesktop "$@"
+          fi
+          exec /usr/bin/xfdesktop "$@"
+          WRAPXFD
+            sudo tee /usr/local/bin/thunar >/dev/null << 'WRAPTHU'
+          #!/bin/bash
+          _SHIM="$HOME/.local/lib/syed-trash-shim.so"
+          _BIN="/usr/bin/thunar"
+          [ -x /usr/bin/Thunar ] && _BIN="/usr/bin/Thunar"
+          if [ -f "$_SHIM" ]; then
+            exec env LD_PRELOAD="$_SHIM${LD_PRELOAD:+:$LD_PRELOAD}" "$_BIN" "$@"
+          fi
+          exec "$_BIN" "$@"
+          WRAPTHU
+            sudo cp /usr/local/bin/thunar /usr/local/bin/Thunar 2>/dev/null || true
+            sudo chmod 755 /usr/local/bin/xfdesktop /usr/local/bin/thunar /usr/local/bin/Thunar 2>/dev/null || true
+
+            # Override D-Bus service activation so xfdesktop's UnlinkFiles D-Bus calls launch Thunar with syed-trash-shim.so
+            mkdir -p "$HOME/.local/share/dbus-1/services"
+            for svc in org.xfce.FileManager.service org.xfce.Thunar.service org.freedesktop.FileManager1.service; do
+              src="/usr/share/dbus-1/services/$svc"
+              dst="$HOME/.local/share/dbus-1/services/$svc"
+              if [ -f "$src" ]; then
+                sed -E 's#^Exec=/usr/bin/(Thunar|thunar)#Exec=/usr/local/bin/thunar#' "$src" > "$dst"
+              fi
+            done
+          fi
+
           cat << EOF > "$XFCONF_DIR/thunar.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="thunar" version="1.0">
-            <property name="misc-show-delete-action" type="bool" value="false"/>
+            <property name="misc-show-delete-action" type="bool" value="true"/>
             <property name="misc-confirm-move-to-trash" type="bool" value="false"/>
             <property name="last-show-hidden" type="bool" value="false"/>
           </channel>
@@ -2083,26 +2254,20 @@ jobs:
 
           cat << 'EOF' > "$HOME/.config/Thunar/accels.scm"
           (gtk_accel_path "<Actions>/ThunarStandardView/move-to-trash" "Delete")
+          (gtk_accel_path "<Actions>/ThunarActionManager/move-to-trash" "Delete")
           (gtk_accel_path "<Actions>/ThunarStandardView/delete-3" "")
+          (gtk_accel_path "<Actions>/ThunarActionManager/delete" "")
+          (gtk_accel_path "<Actions>/ThunarActionManager/delete-2" "")
           EOF
 
-          cat << EOF > "$HOME/.config/Thunar/uca.xml"
+          cat << 'EOF' > "$HOME/.config/xfce4/xfdesktop/accels.scm"
+          (gtk_accel_path "<Actions>/XfdesktopFileIconManager/move-to-trash" "Delete")
+          EOF
+
+          # Keep Thunar custom actions clean (no duplicate "Delete" menu entry)
+          cat << 'EOF' > "$HOME/.config/Thunar/uca.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <actions>
-            <action>
-              <icon>user-trash</icon>
-              <name>Delete</name>
-              <unique-id>syed-delete-recycle-bin</unique-id>
-              <command>$HOME/.local/bin/syed-delete-to-bin %F</command>
-              <description>Move to Recycle Bin (deletes permanently inside Recycle Bin)</description>
-              <patterns>*</patterns>
-              <directories/>
-              <audio-files/>
-              <image-files/>
-              <other-files/>
-              <text-files/>
-              <video-files/>
-            </action>
           </actions>
           EOF
 
