@@ -991,7 +991,7 @@ jobs:
           }
           EOF
 
-          # Custom crisp light Windows-11 xfwm4 theme (compositing off for instant streaming, centered launch, red close hover)
+          # Custom crisp light Windows-11 xfwm4 theme (lightweight double-buffered compositing with zero shadows/blur so windows pop in complete without wireframe flash)
           cat << 'EOF' > "$XFCONF_DIR/xfwm4.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="xfwm4" version="1.0">
@@ -999,7 +999,16 @@ jobs:
               <property name="theme" type="string" value="SYED-Win11"/>
               <property name="title_font" type="string" value="Liberation Sans 10"/>
               <property name="button_layout" type="string" value="O|HMC"/>
-              <property name="use_compositing" type="bool" value="false"/>
+              <property name="use_compositing" type="bool" value="true"/>
+              <property name="vblank_mode" type="string" value="off"/>
+              <property name="show_frame_shadow" type="bool" value="false"/>
+              <property name="show_popup_shadow" type="bool" value="false"/>
+              <property name="show_dock_shadow" type="bool" value="false"/>
+              <property name="frame_opacity" type="int" value="100"/>
+              <property name="popup_opacity" type="int" value="100"/>
+              <property name="inactive_opacity" type="int" value="100"/>
+              <property name="move_opacity" type="int" value="100"/>
+              <property name="resize_opacity" type="int" value="100"/>
               <property name="box_move" type="bool" value="false"/>
               <property name="box_resize" type="bool" value="false"/>
               <property name="placement_mode" type="string" value="center"/>
@@ -1545,7 +1554,11 @@ jobs:
               xfconf-query -c xfce4-desktop -p "$prop" -s 5 2>/dev/null || true
             done
 
-            xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null || true
+            xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s true 2>/dev/null || true
+            xfconf-query -c xfwm4 -p /general/vblank_mode -n -t string -s off 2>/dev/null || true
+            xfconf-query -c xfwm4 -p /general/show_frame_shadow -n -t bool -s false 2>/dev/null || true
+            xfconf-query -c xfwm4 -p /general/show_popup_shadow -n -t bool -s false 2>/dev/null || true
+            xfconf-query -c xfwm4 -p /general/show_dock_shadow -n -t bool -s false 2>/dev/null || true
             if [ ! -f /tmp/syed-icons-ordered.done ]; then
               local cur_r
               cur_r=$(xrandr --display "$DISPLAY" 2>/dev/null | awk '/current /{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1) "x" $(i+3); exit}}')
@@ -1657,6 +1670,16 @@ jobs:
           Type=Application
           Name=SYED Wallpaper
           Exec=$HOME/.vnc/apply-wallpaper.sh
+          Hidden=false
+          NoDisplay=true
+          X-GNOME-Autostart-enabled=true
+          EOF
+
+          cat << 'EOF' > "$HOME/.config/autostart/syed-thunar-warm.desktop"
+          [Desktop Entry]
+          Type=Application
+          Name=SYED File Manager Daemon
+          Exec=sh -c 'if [ -x /usr/local/bin/thunar ]; then exec /usr/local/bin/thunar --gapplication-service; fi; exec thunar --gapplication-service'
           Hidden=false
           NoDisplay=true
           X-GNOME-Autostart-enabled=true
