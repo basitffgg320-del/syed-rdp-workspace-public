@@ -21,6 +21,27 @@ jobs:
       - name: Checkout Workspace Assets
         uses: actions/checkout@v4
 
+      - name: Compute Loop Continuity Metadata
+        id: loopmeta
+        env:
+          LOOP_INDEX: ${{ matrix.loop }}
+          TOTAL_LOOPS: 5
+        run: |
+          PREV_LOOP=$((LOOP_INDEX - 1))
+          IS_LAST=0
+          [ "$LOOP_INDEX" -ge "$TOTAL_LOOPS" ] && IS_LAST=1
+          echo "prev_loop=$PREV_LOOP" >> "$GITHUB_OUTPUT"
+          echo "is_last=$IS_LAST" >> "$GITHUB_OUTPUT"
+          echo "Loop continuity: loop=$LOOP_INDEX/$TOTAL_LOOPS prev=$PREV_LOOP is_last=$IS_LAST"
+
+      - name: Restore Previous Loop Data
+        if: matrix.loop > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: rdp-session-state-loop-${{ steps.loopmeta.outputs.prev_loop }}
+          path: ${{ runner.temp }}/syed-loop-restore
+
       - name: Install HD Desktop & Live Stream Stack
         run: |
           # Download cloudflared in parallel fast so boot finishes quickly
@@ -1471,6 +1492,10 @@ jobs:
           echo $$ > "$LOCK_PID_FILE"
           WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
           [ -f "$WALL" ] || WALL="$HOME/.vnc/wallpaper.png"
+          if [ -f "$HOME/.vnc/saved-wallpaper.txt" ]; then
+            _SW=$(head -n 1 "$HOME/.vnc/saved-wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
+            [ -n "$_SW" ] && [ -f "$_SW" ] && WALL="$_SW"
+          fi
 
           ensure_dbus() {
             if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
@@ -1579,6 +1604,32 @@ jobs:
               else
                 [ -n "$cur_r" ] && write_desktop_icon_order "$cur_r" || write_desktop_icon_order "1280x720"
               fi
+            fi
+
+            # On Loop 2+, reopen any browsers that were open when the previous loop ended so tabs return automatically
+            if [ -f "$HOME/.vnc/reopen-apps.txt" ] && pgrep -x xfdesktop >/dev/null 2>&1; then
+              local _apps
+              _apps=$(cat "$HOME/.vnc/reopen-apps.txt" 2>/dev/null || true)
+              rm -f "$HOME/.vnc/reopen-apps.txt"
+              for _app in $_apps; do
+                case "$_app" in
+                  chrome)
+                    if command -v google-chrome >/dev/null 2>&1; then
+                      nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" google-chrome --restore-last-session --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter >/dev/null 2>&1 &
+                    fi
+                    ;;
+                  edge)
+                    if command -v microsoft-edge >/dev/null 2>&1; then
+                      nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" microsoft-edge --restore-last-session --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage >/dev/null 2>&1 &
+                    fi
+                    ;;
+                  firefox)
+                    if command -v firefox >/dev/null 2>&1; then
+                      nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" firefox >/dev/null 2>&1 &
+                    fi
+                    ;;
+                esac
+              done
             fi
           }
 
@@ -2673,6 +2724,221 @@ jobs:
           # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts (exact 5 icons top-to-bottom)
           python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
 
+          # Install loop-to-loop state persistence helpers (preserves Chrome/Edge/Firefox tabs, logins, history,
+          # cookies, Desktop, Downloads, Documents, Pictures, Music, Videos, Recycle Bin, custom $HOME items & wallpaper)
+          cat << 'SYEDSAVE' > "$HOME/.local/bin/syed-save-state"
+          #!/bin/bash
+          set -u
+          OUT_TAR="${1:-}"
+          [ -n "$OUT_TAR" ] || exit 1
+          mkdir -p "$(dirname "$OUT_TAR")"
+
+          META_DIR="$HOME/.syed-loop-meta"
+          rm -rf "$META_DIR"
+          mkdir -p "$META_DIR"
+
+          # 1. Record which browsers are currently open BEFORE closing them gracefully
+          : > "$META_DIR/running-apps.txt"
+          if pgrep -x chrome >/dev/null 2>&1 || pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1; then
+            echo "chrome" >> "$META_DIR/running-apps.txt"
+          fi
+          if pgrep -x msedge >/dev/null 2>&1 || pgrep -f "microsoft-edge" >/dev/null 2>&1; then
+            echo "edge" >> "$META_DIR/running-apps.txt"
+          fi
+          if pgrep -x firefox >/dev/null 2>&1 || pgrep -f "/firefox" >/dev/null 2>&1; then
+            echo "firefox" >> "$META_DIR/running-apps.txt"
+          fi
+
+          # 2. Record current wallpaper choice (Red or Blue) from live XFCE session if available
+          XFCE_PID=$(pgrep -n xfce4-session 2>/dev/null || pgrep -n xfdesktop 2>/dev/null || true)
+          if [ -n "$XFCE_PID" ] && [ -r "/proc/$XFCE_PID/environ" ]; then
+            _DB=$(tr '\0' '\n' < "/proc/$XFCE_PID/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=' | head -n 1 || true)
+            [ -n "$_DB" ] && export "$_DB"
+          fi
+          _CUR_WALL=$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'last-image$' | head -n 1 | xargs -r xfconf-query -c xfce4-desktop -p 2>/dev/null || true)
+          if [ -z "$_CUR_WALL" ] && [ -f "$HOME/.vnc/saved-wallpaper.txt" ]; then
+            _CUR_WALL=$(head -n 1 "$HOME/.vnc/saved-wallpaper.txt" 2>/dev/null || true)
+          fi
+          [ -n "$_CUR_WALL" ] && printf "%s\n" "$_CUR_WALL" > "$META_DIR/wallpaper.txt"
+
+          # 3. Record Desktop file listing so deleted default shortcuts stay deleted on next loop
+          ls -1A "$HOME/Desktop" 2>/dev/null > "$META_DIR/desktop-listing.txt" || true
+
+          # 4. Gracefully close browsers with SIGTERM so SQLite History/Cookies/Logins/Sessions flush cleanly
+          pkill -TERM -f "/opt/google/chrome/chrome" 2>/dev/null || pkill -TERM -x chrome 2>/dev/null || true
+          pkill -TERM -f "microsoft-edge" 2>/dev/null || pkill -TERM -x msedge 2>/dev/null || true
+          pkill -TERM -x firefox 2>/dev/null || true
+          for _w in 1 2 3 4 5 6 7 8 9 10; do
+            if ! pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1 && ! pgrep -x msedge >/dev/null 2>&1 && ! pgrep -x firefox >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          # 5. Collect exact user-owned paths relative to $HOME (skip volatile caches/locks/system files)
+          ITEMS=()
+          for d in Desktop Downloads Documents Pictures Music Videos .local/share/Trash .config/google-chrome .config/microsoft-edge .mozilla/firefox .syed-loop-meta; do
+            [ -e "$HOME/$d" ] && ITEMS+=("$d")
+          done
+          # Include any extra user-created top-level files/folders in $HOME
+          for entry in "$HOME"/*; do
+            [ -e "$entry" ] || continue
+            base=$(basename "$entry")
+            case "$base" in
+              Desktop|Downloads|Documents|Pictures|Music|Videos|work|actions-runner|connection-details.json|wallpaper.png|wallpaper-blue.png|syed-loop-state*) ;;
+              *) ITEMS+=("$base") ;;
+            esac
+          done
+
+          [ "${#ITEMS[@]}" -gt 0 ] || exit 0
+          rm -f "$OUT_TAR"
+          tar -C "$HOME" \
+            --exclude='*/Cache' --exclude='*/Cache/*' \
+            --exclude='*/Code Cache' --exclude='*/Code Cache/*' \
+            --exclude='*/GPUCache' --exclude='*/GPUCache/*' \
+            --exclude='*/GrShaderCache' --exclude='*/GrShaderCache/*' \
+            --exclude='*/ShaderCache' --exclude='*/ShaderCache/*' \
+            --exclude='*/DawnCache' --exclude='*/DawnCache/*' \
+            --exclude='*/DawnGraphiteCache' --exclude='*/DawnGraphiteCache/*' \
+            --exclude='*/DawnWebGPUCache' --exclude='*/DawnWebGPUCache/*' \
+            --exclude='*/Service Worker/CacheStorage' --exclude='*/Service Worker/CacheStorage/*' \
+            --exclude='*/Crashpad' --exclude='*/Crashpad/*' \
+            --exclude='*/BrowserMetrics*' \
+            --exclude='*/SingletonLock' --exclude='*/SingletonCookie' --exclude='*/SingletonSocket' \
+            --exclude='*/RunningChromeVersion' \
+            --exclude='*/cache2' --exclude='*/cache2/*' \
+            --exclude='*/startupCache' --exclude='*/startupCache/*' \
+            --exclude='*/thumbnails' --exclude='*/thumbnails/*' \
+            --exclude='*/.parentlock' --exclude='*/lock' \
+            -cf - "${ITEMS[@]}" 2>/dev/null | gzip -1 > "$OUT_TAR" || true
+
+          if [ -s "$OUT_TAR" ]; then
+            echo "Saved loop state archive: $(du -h "$OUT_TAR" | awk '{print $1}')"
+          else
+            rm -f "$OUT_TAR"
+            echo "WARN: Loop state archive was empty."
+          fi
+          SYEDSAVE
+          chmod +x "$HOME/.local/bin/syed-save-state"
+
+          cat << 'SYEDRESTORE' > "$HOME/.local/bin/syed-restore-state"
+          #!/bin/bash
+          set -u
+          IN_TAR="${1:-}"
+          [ -n "$IN_TAR" ] && [ -f "$IN_TAR" ] && [ -s "$IN_TAR" ] || exit 0
+
+          STAGE=$(mktemp -d /tmp/syed-state-restore.XXXXXX)
+          if ! tar -xzf "$IN_TAR" -C "$STAGE" 2>/dev/null; then
+            echo "WARN: Failed to extract previous loop state archive."
+            rm -rf "$STAGE"
+            exit 0
+          fi
+
+          # Restore Desktop: copy saved files in, then respect any deleted default browser shortcuts
+          if [ -d "$STAGE/Desktop" ]; then
+            mkdir -p "$HOME/Desktop"
+            cp -a "$STAGE/Desktop/." "$HOME/Desktop/" 2>/dev/null || true
+          fi
+          if [ -f "$STAGE/.syed-loop-meta/desktop-listing.txt" ]; then
+            for _def in "Microsoft Edge.desktop" "Google Chrome.desktop" "Firefox.desktop"; do
+              if ! grep -Fxq "$_def" "$STAGE/.syed-loop-meta/desktop-listing.txt" 2>/dev/null; then
+                rm -f "$HOME/Desktop/$_def"
+              fi
+            done
+          fi
+
+          # Restore user folders, Recycle Bin, and browser profiles cleanly
+          for d in Downloads Documents Pictures Music Videos .local/share/Trash .config/google-chrome .config/microsoft-edge .mozilla/firefox; do
+            if [ -d "$STAGE/$d" ]; then
+              mkdir -p "$HOME/$d"
+              cp -a "$STAGE/$d/." "$HOME/$d/" 2>/dev/null || true
+            fi
+          done
+
+          # Restore any extra user-created top-level files/folders in $HOME
+          for entry in "$STAGE"/*; do
+            [ -e "$entry" ] || continue
+            base=$(basename "$entry")
+            case "$base" in
+              Desktop|Downloads|Documents|Pictures|Music|Videos|work|actions-runner|connection-details.json|wallpaper.png|wallpaper-blue.png|syed-loop-state*) ;;
+              *) cp -a "$entry" "$HOME/" 2>/dev/null || true ;;
+            esac
+          done
+
+          # Clear stale browser locks and configure clean automatic tab restore (no crash popup!)
+          find "$HOME/.config/google-chrome" "$HOME/.config/microsoft-edge" \
+            \( -name 'SingletonLock' -o -name 'SingletonCookie' -o -name 'SingletonSocket' -o -name 'RunningChromeVersion' \) \
+            -delete 2>/dev/null || true
+          find "$HOME/.mozilla/firefox" \( -name '.parentlock' -o -name 'lock' \) -delete 2>/dev/null || true
+
+          python3 - << 'PYPREFS'
+          import glob, json, os
+          home = os.path.expanduser("~")
+          patterns = [
+              os.path.join(home, ".config", "google-chrome", "Default", "Preferences"),
+              os.path.join(home, ".config", "google-chrome", "Profile *", "Preferences"),
+              os.path.join(home, ".config", "microsoft-edge", "Default", "Preferences"),
+              os.path.join(home, ".config", "microsoft-edge", "Profile *", "Preferences"),
+          ]
+          for pat in patterns:
+              for path in glob.glob(pat):
+                  try:
+                      with open(path, "r", encoding="utf-8") as f:
+                          data = json.load(f)
+                      prof = data.setdefault("profile", {})
+                      prof["exit_type"] = "Normal"
+                      prof["exited_cleanly"] = True
+                      sess = data.setdefault("session", {})
+                      sess["restore_on_startup"] = 1
+                      with open(path, "w", encoding="utf-8") as f:
+                          json.dump(data, f, separators=(",", ":"))
+                  except Exception:
+                      pass
+          PYPREFS
+
+          # Restore chosen wallpaper (Red or Blue) if user switched it in previous loop
+          if [ -f "$STAGE/.syed-loop-meta/wallpaper.txt" ]; then
+            _SAVED_WALL=$(head -n 1 "$STAGE/.syed-loop-meta/wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
+            if [ -n "$_SAVED_WALL" ] && [ -f "$_SAVED_WALL" ]; then
+              printf "%s\n" "$_SAVED_WALL" > "$HOME/.vnc/saved-wallpaper.txt"
+              _XFD_XML="$HOME/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
+              if [ -f "$_XFD_XML" ]; then
+                python3 - "$_XFD_XML" "$_SAVED_WALL" << 'PYWALLREST'
+          import sys, xml.etree.ElementTree as ET
+          path, wall = sys.argv[1], sys.argv[2]
+          try:
+              tree = ET.parse(path)
+              root = tree.getroot()
+              for prop in root.iter("property"):
+                  if prop.attrib.get("name") == "last-image":
+                      prop.attrib["value"] = wall
+              tree.write(path, encoding="UTF-8", xml_declaration=True)
+          except Exception:
+              pass
+          PYWALLREST
+              fi
+            fi
+          fi
+
+          # Preserve list of browsers to auto-reopen with previous tabs once XFCE is live
+          if [ -s "$STAGE/.syed-loop-meta/running-apps.txt" ]; then
+            cp "$STAGE/.syed-loop-meta/running-apps.txt" "$HOME/.vnc/reopen-apps.txt"
+          fi
+
+          # Sync Recycle Bin icon (crumpled paper if restored Trash has items) & desktop icon permissions
+          chmod 755 "$HOME/Desktop/"*.desktop 2>/dev/null || true
+          "$HOME/.local/bin/syed-sync-recycle-bin" 2>/dev/null || true
+          python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
+          rm -rf "$STAGE"
+          echo "Restored previous loop user data, Trash, browser profiles & tabs cleanly."
+          SYEDRESTORE
+          chmod +x "$HOME/.local/bin/syed-restore-state"
+
+          # Restore previous loop state automatically on Loop 2+ (if artifact was downloaded)
+          if [ -f "${RUNNER_TEMP:-/tmp}/syed-loop-restore/syed-loop-state.tar.gz" ]; then
+            "$HOME/.local/bin/syed-restore-state" "${RUNNER_TEMP:-/tmp}/syed-loop-restore/syed-loop-state.tar.gz" || true
+          fi
+
           # Start virtual PulseAudio sound card at 100% full volume (unmuted) BEFORE starting desktop & Chrome
           export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
           mkdir -p "$XDG_RUNTIME_DIR"
@@ -3423,6 +3689,7 @@ jobs:
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
+          TOTAL_LOOPS: 5
         run: |
           if [ "${LOOP_INDEX}" -eq 5 ]; then
             LOOP_SEC=14400
@@ -3498,6 +3765,12 @@ jobs:
             sleep 25
           done
 
+          # Save all user data, Trash & browser profiles/tabs cleanly before tearing down (for next loop)
+          if [ "${LOOP_INDEX:-1}" -lt "${TOTAL_LOOPS:-2}" ] && [ -x "$HOME/.local/bin/syed-save-state" ]; then
+            echo "Saving session data for Loop $((LOOP_INDEX + 1))..."
+            "$HOME/.local/bin/syed-save-state" "${RUNNER_TEMP:-/tmp}/syed-loop-state.tar.gz" || true
+          fi
+
           # Cleanly stop only our tracked PIDs at the end of this 5-hour loop (never kill runner shell!)
           stop_pid_file /tmp/syed-cf.pid
           stop_pid_file /tmp/syed-lhr.pid
@@ -3506,3 +3779,14 @@ jobs:
           vncserver -kill :1 2>/dev/null || true
           echo "Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours) ended cleanly."
           exit 0
+
+      - name: Save Loop Data for Next Loop
+        if: always() && steps.desktop.outcome == 'success' && steps.loopmeta.outputs.is_last != '1'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdp-session-state-loop-${{ matrix.loop }}
+          path: ${{ runner.temp }}/syed-loop-state.tar.gz
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 1
