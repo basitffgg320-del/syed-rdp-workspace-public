@@ -1551,8 +1551,8 @@ jobs:
 
             rm -f "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop" 2>/dev/null || true
             sync_recycle_bin_icon
-            for icon_name in "Microsoft Edge.desktop" "This PC.desktop" "Google Chrome.desktop" "Firefox.desktop" "Recycle Bin.desktop"; do
-              trust_desktop_icon "$HOME/Desktop/${icon_name}"
+            for icon_file in "$HOME/Desktop/"*.desktop; do
+              [ -f "$icon_file" ] && trust_desktop_icon "$icon_file"
             done
 
             xfconf-query -c xfce4-desktop -p /backdrop/single-workspace-mode -n -t bool -s true 2>/dev/null || true
@@ -1606,30 +1606,33 @@ jobs:
               fi
             fi
 
-            # On Loop 2+, reopen any browsers that were open when the previous loop ended so tabs return automatically
+            # On Loop 2+, reopen any browsers that were open when the previous loop ended with live audio & previous tabs
             if [ -f "$HOME/.vnc/reopen-apps.txt" ] && pgrep -x xfdesktop >/dev/null 2>&1; then
               local _apps
               _apps=$(cat "$HOME/.vnc/reopen-apps.txt" 2>/dev/null || true)
               rm -f "$HOME/.vnc/reopen-apps.txt"
-              for _app in $_apps; do
-                case "$_app" in
-                  chrome)
-                    if command -v google-chrome >/dev/null 2>&1; then
-                      nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" google-chrome --restore-last-session --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter >/dev/null 2>&1 &
-                    fi
-                    ;;
-                  edge)
-                    if command -v microsoft-edge >/dev/null 2>&1; then
-                      nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" microsoft-edge --restore-last-session --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage >/dev/null 2>&1 &
-                    fi
-                    ;;
-                  firefox)
-                    if command -v firefox >/dev/null 2>&1; then
-                      nohup env DISPLAY="$DISPLAY" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" firefox >/dev/null 2>&1 &
-                    fi
-                    ;;
-                esac
-              done
+              (
+                sleep 1
+                for _app in $_apps; do
+                  case "$_app" in
+                    chrome)
+                      if command -v google-chrome >/dev/null 2>&1; then
+                        nohup env DISPLAY="$DISPLAY" PULSE_SERVER="unix:/tmp/pulse-syed.sock" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" google-chrome --restore-last-session --start-maximized --autoplay-policy=no-user-gesture-required --disable-gpu --disable-dev-shm-usage --num-raster-threads=4 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-smooth-scrolling --disable-extensions --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --disable-features=Translate,OptimizationHints,MediaRouter >/dev/null 2>&1 &
+                      fi
+                      ;;
+                    edge)
+                      if command -v microsoft-edge >/dev/null 2>&1; then
+                        nohup env DISPLAY="$DISPLAY" PULSE_SERVER="unix:/tmp/pulse-syed.sock" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" microsoft-edge --restore-last-session --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --disable-dev-shm-usage >/dev/null 2>&1 &
+                      fi
+                      ;;
+                    firefox)
+                      if command -v firefox >/dev/null 2>&1; then
+                        nohup env DISPLAY="$DISPLAY" PULSE_SERVER="unix:/tmp/pulse-syed.sock" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" firefox >/dev/null 2>&1 &
+                      fi
+                      ;;
+                  esac
+                done
+              ) >/dev/null 2>&1 &
             fi
           }
 
@@ -2768,7 +2771,7 @@ jobs:
           pkill -TERM -f "/opt/google/chrome/chrome" 2>/dev/null || pkill -TERM -x chrome 2>/dev/null || true
           pkill -TERM -f "microsoft-edge" 2>/dev/null || pkill -TERM -x msedge 2>/dev/null || true
           pkill -TERM -x firefox 2>/dev/null || true
-          for _w in 1 2 3 4 5 6 7 8 9 10; do
+          for _w in 1 2 3 4 5 6 7 8 9 10 11 12; do
             if ! pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1 && ! pgrep -x msedge >/dev/null 2>&1 && ! pgrep -x firefox >/dev/null 2>&1; then
               break
             fi
@@ -2776,8 +2779,9 @@ jobs:
           done
 
           # 5. Collect exact user-owned paths relative to $HOME (skip volatile caches/locks/system files)
+          # Includes .config/xfce4/desktop so moved desktop icons stay in their exact x/y spots on next loop!
           ITEMS=()
-          for d in Desktop Downloads Documents Pictures Music Videos .local/share/Trash .config/google-chrome .config/microsoft-edge .mozilla/firefox .syed-loop-meta; do
+          for d in Desktop Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .config/google-chrome .config/microsoft-edge .mozilla/firefox .config/xfce4/desktop .config/gtk-3.0 .syed-loop-meta; do
             [ -e "$HOME/$d" ] && ITEMS+=("$d")
           done
           # Include any extra user-created top-level files/folders in $HOME
@@ -2847,8 +2851,8 @@ jobs:
             done
           fi
 
-          # Restore user folders, Recycle Bin, and browser profiles cleanly
-          for d in Downloads Documents Pictures Music Videos .local/share/Trash .config/google-chrome .config/microsoft-edge .mozilla/firefox; do
+          # Restore user folders, Recycle Bin, keyrings, icon positions, bookmarks & browser profiles cleanly
+          for d in Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .config/google-chrome .config/microsoft-edge .mozilla/firefox .config/xfce4/desktop .config/gtk-3.0; do
             if [ -d "$STAGE/$d" ]; then
               mkdir -p "$HOME/$d"
               cp -a "$STAGE/$d/." "$HOME/$d/" 2>/dev/null || true
@@ -2928,9 +2932,18 @@ jobs:
           # Sync Recycle Bin icon (crumpled paper if restored Trash has items) & desktop icon permissions
           chmod 755 "$HOME/Desktop/"*.desktop 2>/dev/null || true
           "$HOME/.local/bin/syed-sync-recycle-bin" 2>/dev/null || true
-          python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
+          # Keep user's exact restored icon x/y positions — do NOT reset them to default order!
+          _HAS_SAVED_ICONS=0
+          if [ -d "$STAGE/.config/xfce4/desktop" ] && [ -n "$(ls -A "$STAGE/.config/xfce4/desktop" 2>/dev/null | head -n 1)" ]; then
+            _HAS_SAVED_ICONS=1
+            touch /tmp/syed-icons-ordered.done
+          else
+            python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
+          fi
+          _DESK_CNT=$(ls -1A "$HOME/Desktop" 2>/dev/null | wc -l | tr -d ' ')
+          _ICON_CNT=$(ls -1A "$HOME/.config/xfce4/desktop" 2>/dev/null | wc -l | tr -d ' ')
           rm -rf "$STAGE"
-          echo "Restored previous loop user data, Trash, browser profiles & tabs cleanly."
+          echo "Restored previous loop user data cleanly (desktop_items=$_DESK_CNT, icon_layouts=$_ICON_CNT, kept_saved_positions=$_HAS_SAVED_ICONS)."
           SYEDRESTORE
           chmod +x "$HOME/.local/bin/syed-restore-state"
 
