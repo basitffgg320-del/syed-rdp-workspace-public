@@ -1676,6 +1676,7 @@ jobs:
           unset DBUS_SESSION_BUS_ADDRESS
           export DISPLAY="${DISPLAY:-:1}"
           export PATH="/usr/local/bin:$PATH"
+          export XDG_DATA_HOME="$HOME/.local/share"
           export XKL_XMODMAP_DISABLE=1
           export DESKTOP_SESSION=xfce
           export XDG_RUNTIME_DIR="/tmp/xdg-runtime-$(id -u)"
@@ -2092,22 +2093,35 @@ jobs:
           #include <unistd.h>
 
           typedef void *GFilePtr;
+          typedef unsigned long GType;
+          typedef struct _GList { void *data; struct _GList *next; struct _GList *prev; } GList;
+
           typedef int (*g_file_delete_fn)(GFilePtr, void *, void **);
           typedef int (*g_file_trash_fn)(GFilePtr, void *, void **);
           typedef char *(*g_file_get_path_fn)(GFilePtr);
           typedef char *(*g_file_get_uri_fn)(GFilePtr);
           typedef void (*g_free_fn)(void *);
+          typedef void (*g_list_free_fn)(GList *);
+          typedef void (*g_object_set_data_fn)(void *, const char *, void *);
+          typedef void *(*g_object_get_data_fn)(void *, const char *);
+          typedef int (*g_type_check_fn)(void *, GType);
+          typedef GType (*gtype_fn)(void);
+          typedef const char *(*gtk_mi_get_label_fn)(void *);
+          typedef void (*gtk_mi_set_label_fn)(void *, const char *);
+          typedef void *(*gtk_bin_get_child_fn)(void *);
+          typedef GList *(*gtk_cont_children_fn)(void *);
+          typedef const char *(*gtk_label_get_text_fn)(void *);
+          typedef void (*gtk_label_set_mnemonic_fn)(void *, const char *);
+          typedef void (*gtk_widget_void_fn)(void *);
+          typedef void (*gtk_widget_bool_fn)(void *, int);
+          typedef void (*gtk_menu_append_fn)(void *, void *);
+          typedef void (*gtk_menu_insert_fn)(void *, void *, int);
 
           static __thread int syed_in_shim = 0;
+          static __thread int syed_in_gtk = 0;
 
-          static int name_is_xfce_fm(const char *name) {
-            if (!name || !name[0]) return 0;
-            return (strncmp(name, "xfdesktop", 9) == 0 ||
-                    strncmp(name, "thunar", 6) == 0 ||
-                    strncmp(name, "Thunar", 6) == 0);
-          }
-
-          static int is_xfce_file_mgr(void) {
+          static int get_fm_kind(void) {
+            /* 0 = other, 1 = xfdesktop, 2 = thunar/Thunar */
             static int cached = -1;
             if (cached != -1) return cached;
             cached = 0;
@@ -2117,7 +2131,8 @@ jobs:
               if (fgets(comm, sizeof(comm), fp)) {
                 size_t len = strlen(comm);
                 while (len > 0 && (comm[len - 1] == '\n' || comm[len - 1] == '\r')) comm[--len] = '\0';
-                if (name_is_xfce_fm(comm)) cached = 1;
+                if (strncmp(comm, "xfdesktop", 9) == 0) cached = 1;
+                else if (strncmp(comm, "thunar", 6) == 0 || strncmp(comm, "Thunar", 6) == 0) cached = 2;
               }
               fclose(fp);
             }
@@ -2128,10 +2143,190 @@ jobs:
                 exe[n] = '\0';
                 const char *base = strrchr(exe, '/');
                 base = base ? (base + 1) : exe;
-                if (name_is_xfce_fm(base)) cached = 1;
+                if (strncmp(base, "xfdesktop", 9) == 0) cached = 1;
+                else if (strncmp(base, "thunar", 6) == 0 || strncmp(base, "Thunar", 6) == 0) cached = 2;
               }
             }
             return cached;
+          }
+
+          static void trigger_sync_bin(void) {
+            int _rc = system("(\"$HOME/.local/bin/syed-sync-recycle-bin\" >/dev/null 2>&1) &");
+            (void)_rc;
+          }
+
+          static void strip_mnemonics(const char *src, char *dst, size_t max_len) {
+            size_t j = 0;
+            for (size_t i = 0; src[i] != '\0' && j + 1 < max_len; i++) {
+              if (src[i] == '_') continue;
+              dst[j++] = src[i];
+            }
+            dst[j] = '\0';
+          }
+
+          static int is_move_to_trash_text(const char *clean) {
+            return (strcmp(clean, "Move to Trash") == 0 || strcmp(clean, "Move to trash") == 0);
+          }
+
+          static int is_empty_trash_text(const char *clean) {
+            return (strcmp(clean, "Empty Trash") == 0 || strcmp(clean, "Empty Trash...") == 0);
+          }
+
+          static int is_permanent_delete_text(const char *clean) {
+            return (strcmp(clean, "Delete") == 0);
+          }
+
+          struct GtkSyms {
+            int init;
+            g_type_check_fn is_a;
+            gtype_fn mi_type;
+            gtype_fn label_type;
+            gtype_fn cont_type;
+            gtype_fn bin_type;
+            gtk_mi_get_label_fn mi_get_label;
+            gtk_mi_set_label_fn mi_set_label;
+            gtk_bin_get_child_fn bin_get_child;
+            gtk_cont_children_fn cont_children;
+            g_list_free_fn list_free;
+            gtk_label_get_text_fn label_get_text;
+            gtk_label_set_mnemonic_fn label_set_mnem;
+            gtk_widget_void_fn widget_hide;
+            gtk_widget_bool_fn widget_no_show_all;
+            g_object_set_data_fn set_data;
+            g_object_get_data_fn get_data;
+          };
+
+          static struct GtkSyms *get_gtk_syms(void) {
+            static struct GtkSyms s = {0};
+            if (!s.init) {
+              s.is_a = (g_type_check_fn)dlsym(RTLD_DEFAULT, "g_type_check_instance_is_a");
+              s.mi_type = (gtype_fn)dlsym(RTLD_DEFAULT, "gtk_menu_item_get_type");
+              s.label_type = (gtype_fn)dlsym(RTLD_DEFAULT, "gtk_label_get_type");
+              s.cont_type = (gtype_fn)dlsym(RTLD_DEFAULT, "gtk_container_get_type");
+              s.bin_type = (gtype_fn)dlsym(RTLD_DEFAULT, "gtk_bin_get_type");
+              s.mi_get_label = (gtk_mi_get_label_fn)dlsym(RTLD_DEFAULT, "gtk_menu_item_get_label");
+              s.mi_set_label = (gtk_mi_set_label_fn)dlsym(RTLD_DEFAULT, "gtk_menu_item_set_label");
+              s.bin_get_child = (gtk_bin_get_child_fn)dlsym(RTLD_DEFAULT, "gtk_bin_get_child");
+              s.cont_children = (gtk_cont_children_fn)dlsym(RTLD_DEFAULT, "gtk_container_get_children");
+              s.list_free = (g_list_free_fn)dlsym(RTLD_DEFAULT, "g_list_free");
+              s.label_get_text = (gtk_label_get_text_fn)dlsym(RTLD_DEFAULT, "gtk_label_get_text");
+              s.label_set_mnem = (gtk_label_set_mnemonic_fn)dlsym(RTLD_DEFAULT, "gtk_label_set_text_with_mnemonic");
+              s.widget_hide = (gtk_widget_void_fn)dlsym(RTLD_DEFAULT, "gtk_widget_hide");
+              s.widget_no_show_all = (gtk_widget_bool_fn)dlsym(RTLD_DEFAULT, "gtk_widget_set_no_show_all");
+              s.set_data = (g_object_set_data_fn)dlsym(RTLD_DEFAULT, "g_object_set_data");
+              s.get_data = (g_object_get_data_fn)dlsym(RTLD_DEFAULT, "g_object_get_data");
+              s.init = 1;
+            }
+            return &s;
+          }
+
+          static void *find_first_label(struct GtkSyms *s, void *w, int depth) {
+            if (!w || depth > 4) return NULL;
+            if (s->label_type && s->is_a(w, s->label_type())) return w;
+            if (s->bin_type && s->bin_get_child && s->is_a(w, s->bin_type())) {
+              void *ch = s->bin_get_child(w);
+              void *found = find_first_label(s, ch, depth + 1);
+              if (found) return found;
+            } else if (s->cont_type && s->cont_children && s->list_free && s->is_a(w, s->cont_type())) {
+              GList *lst = s->cont_children(w);
+              void *found = NULL;
+              for (GList *it = lst; it && !found; it = it->next) {
+                found = find_first_label(s, it->data, depth + 1);
+              }
+              s->list_free(lst);
+              return found;
+            }
+            return NULL;
+          }
+
+          static void syed_patch_menu_item(void *item) {
+            int kind = get_fm_kind();
+            if (!kind || !item || syed_in_gtk) return;
+            struct GtkSyms *s = get_gtk_syms();
+            if (!s->is_a || !s->mi_type || !s->is_a(item, s->mi_type())) return;
+
+            syed_in_gtk = 1;
+            const char *raw = s->mi_get_label ? s->mi_get_label(item) : NULL;
+            void *lbl = find_first_label(s, item, 0);
+            if ((!raw || !raw[0]) && lbl && s->label_get_text) {
+              raw = s->label_get_text(lbl);
+            }
+            if (raw && raw[0]) {
+              char clean[128];
+              strip_mnemonics(raw, clean, sizeof(clean));
+              if (is_move_to_trash_text(clean)) {
+                if (s->set_data) s->set_data(item, "syed_bin_del", (void *)1);
+                if (lbl && s->label_set_mnem) s->label_set_mnem(lbl, "_Delete");
+                else if (s->mi_set_label) s->mi_set_label(item, "_Delete");
+              } else if (is_empty_trash_text(clean)) {
+                if (lbl && s->label_set_mnem) s->label_set_mnem(lbl, "Empty _Recycle Bin");
+                else if (s->mi_set_label) s->mi_set_label(item, "Empty _Recycle Bin");
+              } else if (kind == 1 && is_permanent_delete_text(clean)) {
+                int is_bin_del = (s->get_data && s->get_data(item, "syed_bin_del") != NULL);
+                if (!is_bin_del) {
+                  if (s->widget_no_show_all) s->widget_no_show_all(item, 1);
+                  if (s->widget_hide) s->widget_hide(item);
+                }
+              }
+            }
+            syed_in_gtk = 0;
+          }
+
+          void gtk_menu_shell_append(void *menu_shell, void *child) {
+            static gtk_menu_append_fn real_fn = NULL;
+            if (!real_fn) real_fn = (gtk_menu_append_fn)dlsym(RTLD_NEXT, "gtk_menu_shell_append");
+            if (!real_fn) return;
+            syed_patch_menu_item(child);
+            real_fn(menu_shell, child);
+          }
+
+          void gtk_menu_shell_insert(void *menu_shell, void *child, int pos) {
+            static gtk_menu_insert_fn real_fn = NULL;
+            if (!real_fn) real_fn = (gtk_menu_insert_fn)dlsym(RTLD_NEXT, "gtk_menu_shell_insert");
+            if (!real_fn) return;
+            syed_patch_menu_item(child);
+            real_fn(menu_shell, child, pos);
+          }
+
+          void gtk_widget_show(void *widget) {
+            static gtk_widget_void_fn real_fn = NULL;
+            if (!real_fn) real_fn = (gtk_widget_void_fn)dlsym(RTLD_NEXT, "gtk_widget_show");
+            if (!real_fn) return;
+            if (!syed_in_gtk && get_fm_kind()) {
+              syed_patch_menu_item(widget);
+              struct GtkSyms *s = get_gtk_syms();
+              if (s->get_data && s->is_a && s->mi_type && s->is_a(widget, s->mi_type())) {
+                /* Re-check if xfdesktop tried to show a hidden permanent Delete item */
+                if (get_fm_kind() == 1 && !s->get_data(widget, "syed_bin_del")) {
+                  const char *raw = s->mi_get_label ? s->mi_get_label(widget) : NULL;
+                  void *lbl = find_first_label(s, widget, 0);
+                  if ((!raw || !raw[0]) && lbl && s->label_get_text) raw = s->label_get_text(lbl);
+                  if (raw && raw[0]) {
+                    char clean[128];
+                    strip_mnemonics(raw, clean, sizeof(clean));
+                    if (is_permanent_delete_text(clean)) {
+                      if (s->widget_no_show_all) s->widget_no_show_all(widget, 1);
+                      if (s->widget_hide) s->widget_hide(widget);
+                      return;
+                    }
+                  }
+                }
+              }
+            }
+            real_fn(widget);
+          }
+
+          int g_file_trash(GFilePtr file, void *cancellable, void **error) {
+            static g_file_trash_fn real_trash = NULL;
+            if (!real_trash) real_trash = (g_file_trash_fn)dlsym(RTLD_NEXT, "g_file_trash");
+            if (!real_trash) return 0;
+            int ok = real_trash(file, cancellable, error);
+            if (ok && !syed_in_shim && get_fm_kind()) {
+              int saved_errno = errno;
+              trigger_sync_bin();
+              errno = saved_errno;
+            }
+            return ok;
           }
 
           int g_file_delete(GFilePtr file, void *cancellable, void **error) {
@@ -2143,7 +2338,7 @@ jobs:
 
             if (!real_del) real_del = (g_file_delete_fn)dlsym(RTLD_NEXT, "g_file_delete");
             if (!real_del) return 0;
-            if (syed_in_shim || !file || !is_xfce_file_mgr()) {
+            if (syed_in_shim || !file || !get_fm_kind()) {
               return real_del(file, cancellable, error);
             }
 
@@ -2200,8 +2395,7 @@ jobs:
             int saved_errno = errno;
             syed_in_shim = 0;
             if (ok) {
-              int _rc = system("(\"$HOME/.local/bin/syed-sync-recycle-bin\" >/dev/null 2>&1) &");
-              (void)_rc;
+              trigger_sync_bin();
             }
             errno = saved_errno;
             return ok;
@@ -2246,7 +2440,7 @@ jobs:
           cat << EOF > "$XFCONF_DIR/thunar.xml"
           <?xml version="1.0" encoding="UTF-8"?>
           <channel name="thunar" version="1.0">
-            <property name="misc-show-delete-action" type="bool" value="true"/>
+            <property name="misc-show-delete-action" type="bool" value="false"/>
             <property name="misc-confirm-move-to-trash" type="bool" value="false"/>
             <property name="last-show-hidden" type="bool" value="false"/>
           </channel>
@@ -2262,6 +2456,7 @@ jobs:
 
           cat << 'EOF' > "$HOME/.config/xfce4/xfdesktop/accels.scm"
           (gtk_accel_path "<Actions>/XfdesktopFileIconManager/move-to-trash" "Delete")
+          (gtk_accel_path "<Actions>/XfdesktopFileIconManager/delete" "")
           EOF
 
           # Keep Thunar custom actions clean (no duplicate "Delete" menu entry)
