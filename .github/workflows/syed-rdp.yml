@@ -88,19 +88,13 @@ jobs:
           printf "%s\n" "$VNC_SECRET" | vncpasswd -f > "$HOME/.vnc/passwd"
           chmod 600 "$HOME/.vnc/passwd"
 
-          # Default RED SYED Desktop wallpaper + keep BLUE wallpaper inside Pictures/Wallpapers & XFCE backgrounds so user can switch anytime
-          WALL_SRC=""
-          for _ws in "$GITHUB_WORKSPACE/wallpaper.jpg" "$GITHUB_WORKSPACE/wallpaper.png"; do
-            if [ -f "$_ws" ]; then
-              WALL_SRC="$_ws"
-              break
-            fi
-          done
-          WALL_DEST="$HOME/.vnc/wallpaper.jpg"
-          SYS_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.jpg"
+          # User's exact attached RED SYED Desktop PNG wallpaper (same-to-same setup as Blue) + keep BLUE saved inside
+          WALL_SRC="$GITHUB_WORKSPACE/wallpaper.png"
+          WALL_DEST="$HOME/.vnc/wallpaper.png"
+          SYS_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
           SYS_WALL_BLUE="/usr/share/backgrounds/xfce/syed-wallpaper-blue.png"
 
-          if [ -n "$WALL_SRC" ]; then
+          if [ -f "$WALL_SRC" ]; then
             cp "$WALL_SRC" "$WALL_DEST"
           else
             python3 - "$WALL_DEST" << 'PYWALL'
@@ -125,7 +119,7 @@ jobs:
 
           # Save both wallpapers into ~/Pictures/Wallpapers so user can easily switch from inside desktop
           mkdir -p "$HOME/Pictures/Wallpapers"
-          cp "$WALL_DEST" "$HOME/Pictures/Wallpapers/SYED-Red-Default.jpg" 2>/dev/null || true
+          cp "$WALL_DEST" "$HOME/Pictures/Wallpapers/SYED-Red-Default.png" 2>/dev/null || true
 
           # Install default RED wallpaper system-wide & preserve BLUE wallpaper separately
           sudo mkdir -p /usr/share/backgrounds/xfce
@@ -1465,8 +1459,7 @@ jobs:
             fi
           fi
           echo $$ > "$LOCK_PID_FILE"
-          WALL="/usr/share/backgrounds/xfce/syed-wallpaper.jpg"
-          [ -f "$WALL" ] || WALL="$HOME/.vnc/wallpaper.jpg"
+          WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
           [ -f "$WALL" ] || WALL="$HOME/.vnc/wallpaper.png"
 
           ensure_dbus() {
@@ -1687,7 +1680,7 @@ jobs:
           export XCURSOR_SIZE=24
           xsetroot -cursor_name left_ptr 2>/dev/null || true
           xsetroot -solid "#140404" 2>/dev/null || true
-          feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/syed-wallpaper.jpg 2>/dev/null || true
+          feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/syed-wallpaper.png 2>/dev/null || true
           xset s off -dpms 2>/dev/null || true
           if command -v dbus-run-session >/dev/null 2>&1; then
             exec dbus-run-session -- startxfce4
