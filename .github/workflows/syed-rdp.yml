@@ -78,9 +78,9 @@ jobs:
             timeout 75 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
           fi
 
-          # Ultra-light Windows-11 extras only (Whisker Start Menu, white notifications, gvfs Trash) — skip heavy papirus-icon-theme so boot stays ~20-25s
-          UI_PKGS="xfce4-whiskermenu-plugin xfce4-notifyd gvfs"
-          timeout 25 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $UI_PKGS || true
+          # Ultra-light Windows-11 extras only (Whisker Start Menu, white notifications, gvfs Trash, GTK3 bindings for This PC)
+          UI_PKGS="xfce4-whiskermenu-plugin xfce4-notifyd gvfs python3-gi gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0"
+          timeout 30 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $UI_PKGS || true
 
           wait "$CF_DL_PID" || true
           if [ ! -x /tmp/cloudflared ]; then
@@ -1778,14 +1778,20 @@ jobs:
 
           # Real Windows-style "This PC" showing ONLY real live Devices and drives (Local Disk C: + real second mount) & live RAM
           cat << 'PYTHISPC' > "$HOME/.local/bin/syed-this-pc"
-          #!/usr/bin/env python3
-          import os, shutil, subprocess, sys
+          #!/usr/bin/python3
+          import os, shutil, subprocess, sys, traceback
 
           try:
               import gi
               gi.require_version("Gtk", "3.0")
+              gi.require_version("GdkPixbuf", "2.0")
               from gi.repository import Gtk, GdkPixbuf, GLib
           except Exception:
+              try:
+                  with open("/tmp/syed-this-pc.log", "a", encoding="utf-8") as lf:
+                      lf.write(traceback.format_exc() + "\n")
+              except Exception:
+                  pass
               os.execvp("thunar", ["thunar", "/"])
 
           HOME = os.path.expanduser("~")
@@ -2063,7 +2069,7 @@ jobs:
             echo "file://$HOME/Pictures Pictures"
             echo "file://$HOME/Music Music"
             echo "file://$HOME/Videos Videos"
-            [ -d /mnt ] && echo "file:///mnt Temporary%20Storage%20(D:)" || echo "file:///tmp Temporary%20Storage%20(D:)"
+            [ -d /mnt ] && echo "file:///mnt Local Disk (D:)" || echo "file:///tmp Local Disk (D:)"
           } > "$HOME/.config/gtk-3.0/bookmarks"
 
           # Create ONLY the 5 requested clickable Desktop shortcuts (final order: Microsoft Edge -> This PC -> Google Chrome -> Firefox -> Recycle Bin)
@@ -2074,7 +2080,7 @@ jobs:
           Type=Application
           Name=This PC
           Comment=Shows drives and folders on this PC
-          Exec=$LAUNCH_BIN $HOME/.local/bin/syed-this-pc
+          Exec=$LAUNCH_BIN /usr/bin/python3 $HOME/.local/bin/syed-this-pc
           Icon=$WIN_ICON_DIR/syed-win11-thispc.svg
           Terminal=false
           StartupNotify=true
