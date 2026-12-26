@@ -3913,7 +3913,7 @@ jobs:
                           doh_url,
                           headers={"Accept": "application/dns-json", "User-Agent": "syed-rdp-probe/1.0"},
                       )
-                      with urllib.request.urlopen(req, timeout=3) as resp:
+                      with urllib.request.urlopen(req, timeout=2) as resp:
                           data = json.loads(resp.read().decode("utf-8", errors="ignore"))
                       for ans in data.get("Answer") or []:
                           if ans.get("type") == 1:
@@ -3967,10 +3967,10 @@ jobs:
 
           def probe_ip(ip: str):
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((ip, 443), timeout=3.5)
+              raw = socket.create_connection((ip, 443), timeout=2.5)
               tls = ctx.wrap_socket(raw, server_hostname=host)
               try:
-                  tls.settimeout(3.5)
+                  tls.settimeout(2.5)
                   key = base64.b64encode(os.urandom(16)).decode("ascii")
                   req = (
                       "GET / HTTP/1.1\r\n"
@@ -4029,8 +4029,12 @@ jobs:
               print(f"WSS probe failed for {host}: DNS unresolved via DoH and system resolver", file=sys.stderr)
               sys.exit(1)
 
+          import time as _t
+          _deadline = _t.monotonic() + 6.5
           last_exc = None
           for ip in ips[:2]:
+              if _t.monotonic() >= _deadline:
+                  break
               try:
                   probe_ip(ip)
                   sys.exit(0)
@@ -4091,7 +4095,7 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 40); do
+            for i in $(seq 1 32); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
@@ -4102,7 +4106,9 @@ jobs:
                 registered=1
               fi
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
-                for probe_delay in 0.5 0.8 1.2 1.5; do
+                local probe_start
+                probe_start=$(date +%s)
+                for probe_delay in 0.2 0.5 0.8; do
                   sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -4110,6 +4116,9 @@ jobs:
                     TUNNEL_KIND="cloudflared"
                     echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
+                  fi
+                  if [ $(( $(date +%s) - probe_start )) -ge 9 ]; then
+                    break
                   fi
                 done
                 echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
@@ -4161,9 +4170,9 @@ jobs:
           # Exhaust rock-solid Cloudflare tunnels across Rounds 1 & 2; reserve localhost.run strictly as Round 3 last resort
           for round in 1 2 3; do
             if [ "$round" -eq 1 ]; then
-              try_cloudflare "http2" 1 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || true
+              try_cloudflare "http2" 1 || try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || true
             elif [ "$round" -eq 2 ]; then
-              try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || try_cloudflare "quic" 0 || true
+              try_cloudflare "http2" 0 || try_cloudflare "quic" 0 || try_cloudflare "auto" 0 || true
             else
               try_cloudflare "http2" 0 || try_localhost_run || true
             fi
