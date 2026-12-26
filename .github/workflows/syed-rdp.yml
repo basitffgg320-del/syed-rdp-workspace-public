@@ -1776,16 +1776,17 @@ jobs:
           EOF
           chmod +x "$HOME/.vnc/xstartup"
 
-          # Real Windows-style "This PC" showing ONLY real live Devices and drives (Local Disk C: + real second mount) & live RAM
+          # Real Windows-11 style unified "This PC" File Explorer matching user's video:
+          # Single window with Back/Forward/Up/Refresh, breadcrumb bar, New Folder/Delete/Rename, Devices and drives (real C: + real D:), Details view, and live RAM
           cat << 'PYTHISPC' > "$HOME/.local/bin/syed-this-pc"
           #!/usr/bin/python3
-          import os, shutil, subprocess, sys, traceback
+          import datetime, os, shutil, subprocess, sys, traceback
 
           try:
               import gi
               gi.require_version("Gtk", "3.0")
               gi.require_version("GdkPixbuf", "2.0")
-              from gi.repository import Gtk, GdkPixbuf, GLib
+              from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
           except Exception:
               try:
                   with open("/tmp/syed-this-pc.log", "a", encoding="utf-8") as lf:
@@ -1798,26 +1799,36 @@ jobs:
           ICON_DIR = os.path.join(HOME, ".local", "share", "icons")
 
           CSS = b"""
-          window.thispc { background-color: #ffffff; color: #1e293b; }
-          .thispc-header { background-color: #f3f6fb; border-bottom: 1px solid #d7e0ec; padding: 6px 10px; }
-          .thispc-addr { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 3px 10px; color: #0f172a; font-size: 12.5px; }
-          .thispc-sidebar { background-color: #f8fafc; border-right: 1px solid #e2e8f0; padding: 8px 6px; }
-          .thispc-sidebtn { background: transparent; border: none; border-radius: 4px; padding: 5px 10px; color: #1e293b; font-size: 12px; }
-          .thispc-sidebtn:hover { background-color: #e8f1fc; }
-          .thispc-sidebtn.active { background-color: #dcebfa; color: #0f172a; font-weight: 700; }
-          .thispc-main { background-color: #ffffff; padding: 14px 18px; }
-          .thispc-sec { font-size: 13.5px; font-weight: 600; color: #1e3a8a; }
-          .thispc-drive { background-color: transparent; border: 1px solid transparent; border-radius: 4px; padding: 8px 10px; }
-          .thispc-drive:hover { background-color: #e5f3ff; border-color: #99d1ff; }
-          .thispc-title { font-weight: 600; font-size: 12.5px; color: #0f172a; }
-          .thispc-sub { font-size: 11.5px; color: #475569; }
+          window.thispc { background-color: #f3f6fc; color: #1f2328; }
+          .tpc-nav { background-color: #f9fafc; border-bottom: 1px solid #e1e6ef; padding: 6px 8px; }
+          .tpc-navbtn { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px 8px; color: #1f2328; min-width: 28px; min-height: 26px; }
+          .tpc-navbtn:hover { background-color: #e8eef7; border-color: #d0d9e6; }
+          .tpc-navbtn:disabled { color: #94a3b8; }
+          .tpc-addr { background-color: #ffffff; border: 1px solid #cfd7e3; border-radius: 4px; padding: 3px 10px; color: #0f172a; font-size: 12.5px; }
+          .tpc-cmd { background-color: #f4f6fa; border-bottom: 1px solid #dfe5ee; padding: 4px 10px; }
+          .tpc-cmdbtn { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px 10px; color: #1f2328; font-size: 12px; }
+          .tpc-cmdbtn:hover { background-color: #e5eefb; border-color: #c7d7ee; }
+          .tpc-sidebar { background-color: #f8fafd; border-right: 1px solid #e2e8f0; padding: 8px 6px; }
+          .tpc-sidebtn { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 5px 10px; color: #1e293b; font-size: 12px; }
+          .tpc-sidebtn:hover { background-color: #e8f1fc; }
+          .tpc-sidebtn.active { background-color: #dbeafe; border-color: #bfdbfe; color: #0f172a; font-weight: 700; }
+          .tpc-main { background-color: #ffffff; }
+          .tpc-sec { font-size: 13.5px; font-weight: 600; color: #1e3a8a; padding: 2px 0; }
+          .tpc-drive { background-color: transparent; border: 1px solid transparent; border-radius: 4px; padding: 7px 10px; }
+          .tpc-drive:hover { background-color: #eef6ff; border-color: #c4e0fc; }
+          .tpc-drive.selected { background-color: #cce8ff; border-color: #7cc4fa; }
+          .tpc-dtitle { font-weight: 600; font-size: 12.5px; color: #0f172a; }
+          .tpc-dsub { font-size: 11.5px; color: #475569; }
           progressbar trough { min-height: 13px; border-radius: 1px; background-color: #e6e6e6; border: 1px solid #bcbcbc; }
           progressbar progress { min-height: 11px; border-radius: 0px; background-color: #0078d4; }
           progressbar.warn progress { background-color: #da2626; }
-          .thispc-status { background-color: #f3f6fb; border-top: 1px solid #dce4ef; padding: 4px 12px; font-size: 11px; color: #475569; }
+          treeview.view { font-size: 12px; color: #0f172a; }
+          treeview.view:selected { background-color: #cce8ff; color: #0f172a; }
+          treeview.view header button { background-color: #ffffff; border: none; border-bottom: 1px solid #e2e8f0; border-right: 1px solid #f1f5f9; font-weight: 600; font-size: 11.5px; color: #475569; padding: 5px 8px; }
+          .tpc-status { background-color: #f3f6fb; border-top: 1px solid #dce4ef; padding: 4px 12px; font-size: 11px; color: #475569; }
           """
 
-          DRIVE_SVG_BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" width="64" height="52">
+          DRIVE_SVG_BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" width="58" height="47">
             <polygon points="10,22 54,22 60,34 4,34" fill="#d4d8de"/>
             <polygon points="10,22 54,22 56,26 8,26" fill="#e5e8ed"/>
             <rect x="4" y="34" width="56" height="14" rx="2" fill="#3a3d42"/>
@@ -1827,7 +1838,7 @@ jobs:
             <circle cx="12" cy="41" r="1.0" fill="#bbf7d0"/>
           </svg>"""
 
-          DRIVE_SVG_WIN = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" width="64" height="52">
+          DRIVE_SVG_WIN = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" width="58" height="47">
             <polygon points="10,22 54,22 60,34 4,34" fill="#d4d8de"/>
             <polygon points="10,22 54,22 56,26 8,26" fill="#e5e8ed"/>
             <rect x="4" y="34" width="56" height="14" rx="2" fill="#3a3d42"/>
@@ -1843,23 +1854,47 @@ jobs:
             </g>
           </svg>"""
 
-          def make_drive_pixbuf(is_os_drive):
+          FOLDER_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 20" width="20" height="17">
+            <path d="M1 3a2 2 0 0 1 2-2h6l2 2h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V3z" fill="#f5b82e"/>
+            <path d="M1 6h22v11a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V6z" fill="#ffd25a"/>
+          </svg>"""
+
+          FILE_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 22" width="17" height="19">
+            <path d="M3 1h9l5 5v15a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z" fill="#ffffff" stroke="#94a3b8" stroke-width="1.2"/>
+            <path d="M12 1v5h5" fill="#e2e8f0" stroke="#94a3b8" stroke-width="1.1"/>
+            <line x1="5" y1="10" x2="14" y2="10" stroke="#cbd5e1" stroke-width="1.2"/>
+            <line x1="5" y1="13.5" x2="14" y2="13.5" stroke="#cbd5e1" stroke-width="1.2"/>
+            <line x1="5" y1="17" x2="11" y2="17" stroke="#cbd5e1" stroke-width="1.2"/>
+          </svg>"""
+
+          def svg_to_pixbuf(svg_text):
               try:
-                  svg_bytes = (DRIVE_SVG_WIN if is_os_drive else DRIVE_SVG_BASE).encode("utf-8")
                   loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
-                  loader.write(svg_bytes)
+                  loader.write(svg_text.encode("utf-8"))
                   loader.close()
                   return loader.get_pixbuf()
               except Exception:
                   return None
 
           def fmt_gb(num_bytes):
-              return "{:.1f} GB".format(num_bytes / (1024 ** 3))
+              val = num_bytes / (1024 ** 3)
+              if val >= 100:
+                  return "{:.0f} GB".format(val)
+              return "{:.1f} GB".format(val)
 
-          def open_in_thunar(target):
+          def fmt_size(num_bytes):
+              if num_bytes < 1024:
+                  return "{} B".format(num_bytes)
+              if num_bytes < 1024 * 1024:
+                  return "{:.0f} KB".format(max(1, num_bytes / 1024))
+              if num_bytes < 1024 ** 3:
+                  return "{:.1f} MB".format(num_bytes / (1024 ** 2))
+              return "{:.2f} GB".format(num_bytes / (1024 ** 3))
+
+          def spawn_bg(cmd):
               env = os.environ.copy()
               env.setdefault("PULSE_SERVER", "unix:/tmp/pulse-syed.sock")
-              subprocess.Popen(["thunar", target], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+              subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
           def get_real_ram():
               try:
@@ -1880,15 +1915,13 @@ jobs:
           def get_drives():
               drives = []
               seen_devs = set()
-              # Real OS Drive: Local Disk (C:) -> root /
               try:
                   st_root = os.stat("/")
                   seen_devs.add(st_root.st_dev)
                   u = shutil.disk_usage("/")
-                  drives.append(("Local Disk (C:)", "/", u.total, u.used, u.free, True))
+                  drives.append(("Windows (C:)", "/", u.total, u.used, u.free, True))
               except Exception:
                   pass
-              # Real second storage drive(s) strictly by distinct filesystem device (never dummy duplicates!)
               candidates = ["/mnt", "/media", "/run/media", "/data", "/home", "/tmp"]
               next_letter = ord("D")
               for p in candidates:
@@ -1902,7 +1935,8 @@ jobs:
                       if u.total < 256 * 1024 * 1024:
                           continue
                       seen_devs.add(st.st_dev)
-                      drives.append((f"Local Disk ({chr(next_letter)}:)", p, u.total, u.used, u.free, False))
+                      label = "Temp (D:)" if next_letter == ord("D") else f"Local Disk ({chr(next_letter)}:)"
+                      drives.append((label, p, u.total, u.used, u.free, False))
                       next_letter += 1
                       if next_letter > ord("G"):
                           break
@@ -1911,9 +1945,9 @@ jobs:
               return drives
 
           class ThisPCWindow(Gtk.Window):
-              def __init__(self):
+              def __init__(self, initial_view="__thispc__"):
                   super().__init__(title="This PC")
-                  self.set_default_size(640, 390)
+                  self.set_default_size(760, 470)
                   self.set_position(Gtk.WindowPosition.CENTER)
                   self.get_style_context().add_class("thispc")
                   icon_path = os.path.join(ICON_DIR, "syed-win11-thispc.svg")
@@ -1923,138 +1957,556 @@ jobs:
                       except Exception:
                           pass
 
-                  self.pb_os = make_drive_pixbuf(True)
-                  self.pb_data = make_drive_pixbuf(False)
+                  self.pb_os = svg_to_pixbuf(DRIVE_SVG_WIN)
+                  self.pb_data = svg_to_pixbuf(DRIVE_SVG_BASE)
+                  self.pb_folder = svg_to_pixbuf(FOLDER_SVG)
+                  self.pb_file = svg_to_pixbuf(FILE_SVG)
 
                   prov = Gtk.CssProvider()
                   prov.load_from_data(CSS)
                   Gtk.StyleContext.add_provider_for_screen(self.get_screen(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
+                  self.history = []
+                  self.history_idx = -1
+                  self.current_view = "__thispc__"
+                  self.selected_drive_path = None
+                  self.drives_expanded = True
+                  self.drives_cache = get_drives()
+                  self.drive_rows = {}
+                  self.side_btns = {}
+
                   outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
                   self.add(outer)
 
-                  hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                  hdr.get_style_context().add_class("thispc-header")
-                  btn_home = Gtk.Button(label="Home")
-                  btn_home.connect("clicked", lambda *_: open_in_thunar(HOME))
-                  hdr.pack_start(btn_home, False, False, 0)
-                  addr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                  addr.get_style_context().add_class("thispc-addr")
-                  addr_lbl = Gtk.Label(label="This PC")
-                  addr_lbl.set_xalign(0.0)
-                  addr.pack_start(addr_lbl, True, True, 0)
-                  hdr.pack_start(addr, True, True, 0)
-                  btn_ref = Gtk.Button(label="Refresh")
-                  btn_ref.connect("clicked", lambda *_: self.populate_drives())
-                  hdr.pack_end(btn_ref, False, False, 0)
-                  outer.pack_start(hdr, False, False, 0)
+                  # Navigation / Address bar
+                  nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                  nav.get_style_context().add_class("tpc-nav")
 
+                  self.btn_back = Gtk.Button(label="←")
+                  self.btn_back.set_tooltip_text("Back")
+                  self.btn_back.get_style_context().add_class("tpc-navbtn")
+                  self.btn_back.connect("clicked", lambda *_: self.go_back())
+                  nav.pack_start(self.btn_back, False, False, 0)
+
+                  self.btn_fwd = Gtk.Button(label="→")
+                  self.btn_fwd.set_tooltip_text("Forward")
+                  self.btn_fwd.get_style_context().add_class("tpc-navbtn")
+                  self.btn_fwd.connect("clicked", lambda *_: self.go_forward())
+                  nav.pack_start(self.btn_fwd, False, False, 0)
+
+                  self.btn_up = Gtk.Button(label="↑")
+                  self.btn_up.set_tooltip_text("Up one level")
+                  self.btn_up.get_style_context().add_class("tpc-navbtn")
+                  self.btn_up.connect("clicked", lambda *_: self.go_up())
+                  nav.pack_start(self.btn_up, False, False, 0)
+
+                  btn_ref = Gtk.Button(label="↻")
+                  btn_ref.set_tooltip_text("Refresh")
+                  btn_ref.get_style_context().add_class("tpc-navbtn")
+                  btn_ref.connect("clicked", lambda *_: self.refresh_current())
+                  nav.pack_start(btn_ref, False, False, 0)
+
+                  addr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                  addr.get_style_context().add_class("tpc-addr")
+                  self.addr_lbl = Gtk.Label(label="This PC")
+                  self.addr_lbl.set_xalign(0.0)
+                  self.addr_lbl.set_ellipsize(3)
+                  addr.pack_start(self.addr_lbl, True, True, 0)
+                  nav.pack_start(addr, True, True, 4)
+
+                  self.search_entry = Gtk.SearchEntry()
+                  self.search_entry.set_placeholder_text("Search")
+                  self.search_entry.set_size_request(150, -1)
+                  self.search_entry.connect("search-changed", lambda *_: self.on_search_changed())
+                  nav.pack_end(self.search_entry, False, False, 0)
+                  outer.pack_start(nav, False, False, 0)
+
+                  # Command toolbar
+                  cmd = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                  cmd.get_style_context().add_class("tpc-cmd")
+
+                  self.btn_new = Gtk.Button(label="+ New folder")
+                  self.btn_new.get_style_context().add_class("tpc-cmdbtn")
+                  self.btn_new.connect("clicked", lambda *_: self.create_new_folder())
+                  cmd.pack_start(self.btn_new, False, False, 0)
+
+                  self.btn_ren = Gtk.Button(label="Rename")
+                  self.btn_ren.get_style_context().add_class("tpc-cmdbtn")
+                  self.btn_ren.connect("clicked", lambda *_: self.rename_selected())
+                  cmd.pack_start(self.btn_ren, False, False, 0)
+
+                  self.btn_del = Gtk.Button(label="Delete")
+                  self.btn_del.get_style_context().add_class("tpc-cmdbtn")
+                  self.btn_del.connect("clicked", lambda *_: self.delete_selected())
+                  cmd.pack_start(self.btn_del, False, False, 0)
+
+                  btn_ext = Gtk.Button(label="Open in Thunar")
+                  btn_ext.get_style_context().add_class("tpc-cmdbtn")
+                  btn_ext.connect("clicked", lambda *_: spawn_bg(["thunar", "/" if self.current_view == "__thispc__" else self.current_view]))
+                  cmd.pack_end(btn_ext, False, False, 0)
+                  outer.pack_start(cmd, False, False, 0)
+
+                  # Body
                   body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
                   outer.pack_start(body, True, True, 0)
 
                   sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-                  sidebar.set_size_request(142, -1)
-                  sidebar.get_style_context().add_class("thispc-sidebar")
-                  side_items = [
-                      ("Home", HOME, False),
-                      ("Desktop", os.path.join(HOME, "Desktop"), False),
-                      ("Downloads", os.path.join(HOME, "Downloads"), False),
-                      ("Documents", os.path.join(HOME, "Documents"), False),
-                      ("Pictures", os.path.join(HOME, "Pictures"), False),
-                      ("Music", os.path.join(HOME, "Music"), False),
-                      ("Videos", os.path.join(HOME, "Videos"), False),
-                      ("This PC", None, True),
-                      ("Recycle Bin", "trash:///", False),
+                  sidebar.set_size_request(152, -1)
+                  sidebar.get_style_context().add_class("tpc-sidebar")
+
+                  side_top = [
+                      ("Home", HOME),
+                      ("Desktop", os.path.join(HOME, "Desktop")),
+                      ("Downloads", os.path.join(HOME, "Downloads")),
+                      ("Documents", os.path.join(HOME, "Documents")),
+                      ("Pictures", os.path.join(HOME, "Pictures")),
+                      ("Music", os.path.join(HOME, "Music")),
+                      ("Videos", os.path.join(HOME, "Videos")),
                   ]
-                  for label, target, active in side_items:
-                      b = Gtk.Button()
-                      b.get_style_context().add_class("thispc-sidebtn")
-                      if active:
-                          b.get_style_context().add_class("active")
-                      lbl = Gtk.Label(label=label)
-                      lbl.set_xalign(0.0)
-                      b.add(lbl)
-                      if target:
-                          b.connect("clicked", lambda _w, t=target: open_in_thunar(t))
-                      sidebar.pack_start(b, False, False, 0)
+                  for label, target in side_top:
+                      self._add_side_btn(sidebar, label, target)
+
+                  sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 5)
+                  self._add_side_btn(sidebar, "This PC", "__thispc__")
+                  for d_title, d_path, _t, _u, _f, _os in self.drives_cache:
+                      self._add_side_btn(sidebar, "  " + d_title, d_path)
+                  self._add_side_btn(sidebar, "Recycle Bin", "__trash__")
                   body.pack_start(sidebar, False, False, 0)
 
-                  main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-                  main.get_style_context().add_class("thispc-main")
-                  sec_lbl = Gtk.Label(label="Devices and drives")
-                  sec_lbl.set_xalign(0.0)
-                  sec_lbl.get_style_context().add_class("thispc-sec")
-                  main.pack_start(sec_lbl, False, False, 0)
+                  # Main stack: __thispc__ vs details treeview
+                  self.stack = Gtk.Stack()
+                  self.stack.get_style_context().add_class("tpc-main")
+                  self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
 
-                  self.drives_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-                  main.pack_start(self.drives_box, False, False, 0)
-                  body.pack_start(main, True, True, 0)
+                  # Page 1: This PC Drives view
+                  drives_scroll = Gtk.ScrolledWindow()
+                  drives_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                  drives_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                  drives_wrap.set_border_width(14)
+
+                  self.sec_btn = Gtk.Button()
+                  self.sec_btn.set_relief(Gtk.ReliefStyle.NONE)
+                  self.sec_btn.set_halign(Gtk.Align.START)
+                  self.sec_lbl = Gtk.Label(label="⌄  Devices and drives")
+                  self.sec_lbl.get_style_context().add_class("tpc-sec")
+                  self.sec_btn.add(self.sec_lbl)
+                  self.sec_btn.connect("clicked", lambda *_: self.toggle_drives_section())
+                  drives_wrap.pack_start(self.sec_btn, False, False, 0)
+
+                  self.drives_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                  drives_wrap.pack_start(self.drives_box, False, False, 0)
+                  drives_scroll.add(drives_wrap)
+                  self.stack.add_named(drives_scroll, "thispc")
+
+                  # Page 2: Details File/Folder List view
+                  self.store = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str, str, str, str, bool, float, int)
+                  self.tree = Gtk.TreeView(model=self.store)
+                  self.tree.set_headers_visible(True)
+                  self.tree.set_enable_search(False)
+                  self.tree.get_selection().set_mode(Gtk.SelectionMode.SINGLE)
+                  self.tree.connect("row-activated", self.on_row_activated)
+                  self.tree.connect("button-press-event", self.on_tree_button_press)
+
+                  col_name = Gtk.TreeViewColumn("Name")
+                  col_name.set_resizable(True)
+                  col_name.set_expand(True)
+                  col_name.set_sort_column_id(1)
+                  r_ico = Gtk.CellRendererPixbuf()
+                  r_txt = Gtk.CellRendererText()
+                  col_name.pack_start(r_ico, False)
+                  col_name.pack_start(r_txt, True)
+                  col_name.add_attribute(r_ico, "pixbuf", 0)
+                  col_name.add_attribute(r_txt, "text", 1)
+                  self.tree.append_column(col_name)
+
+                  col_mod = Gtk.TreeViewColumn("Date modified", Gtk.CellRendererText(), text=2)
+                  col_mod.set_resizable(True)
+                  col_mod.set_sort_column_id(7)
+                  self.tree.append_column(col_mod)
+
+                  col_type = Gtk.TreeViewColumn("Type", Gtk.CellRendererText(), text=3)
+                  col_type.set_resizable(True)
+                  col_type.set_sort_column_id(3)
+                  self.tree.append_column(col_type)
+
+                  col_size = Gtk.TreeViewColumn("Size", Gtk.CellRendererText(), text=4)
+                  col_size.set_resizable(True)
+                  col_size.set_sort_column_id(8)
+                  self.tree.append_column(col_size)
+
+                  list_scroll = Gtk.ScrolledWindow()
+                  list_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+                  list_scroll.add(self.tree)
+                  self.stack.add_named(list_scroll, "folder")
+
+                  body.pack_start(self.stack, True, True, 0)
 
                   self.status_lbl = Gtk.Label(label="")
                   self.status_lbl.set_xalign(0.0)
-                  self.status_lbl.get_style_context().add_class("thispc-status")
+                  self.status_lbl.get_style_context().add_class("tpc-status")
                   outer.pack_end(self.status_lbl, False, False, 0)
 
-                  self.populate_drives()
+                  self.connect("key-press-event", self.on_key_press)
+                  self.navigate(initial_view)
                   GLib.timeout_add_seconds(3, self._refresh_tick)
                   self.show_all()
 
+              def _add_side_btn(self, box, label, target):
+                  b = Gtk.Button()
+                  b.set_relief(Gtk.ReliefStyle.NONE)
+                  b.get_style_context().add_class("tpc-sidebtn")
+                  lbl = Gtk.Label(label=label)
+                  lbl.set_xalign(0.0)
+                  b.add(lbl)
+                  if target == "__trash__":
+                      b.connect("clicked", lambda *_: spawn_bg(["thunar", "trash:///"]))
+                  else:
+                      b.connect("clicked", lambda _w, t=target: self.navigate(t))
+                      self.side_btns[target] = b
+                  box.pack_start(b, False, False, 0)
+
+              def toggle_drives_section(self):
+                  self.drives_expanded = not self.drives_expanded
+                  self.sec_lbl.set_text(("⌄  " if self.drives_expanded else "›  ") + "Devices and drives")
+                  self.drives_box.set_visible(self.drives_expanded)
+
               def _refresh_tick(self):
-                  if self.get_visible():
+                  if self.get_visible() and self.current_view == "__thispc__":
                       self.populate_drives()
                   return True
+
+              def _format_addr(self, target):
+                  if target == "__thispc__":
+                      return "This PC"
+                  real = os.path.normpath(target)
+                  for d_title, d_path, *_ in self.drives_cache:
+                      dp = os.path.normpath(d_path)
+                      if real == dp:
+                          return f"This PC  ›  {d_title}"
+                      if dp != "/" and real.startswith(dp + "/"):
+                          rel = real[len(dp) + 1:].replace("/", "  ›  ")
+                          return f"This PC  ›  {d_title}  ›  {rel}"
+                  rel = real.lstrip("/").replace("/", "  ›  ")
+                  return f"This PC  ›  Windows (C:)  ›  {rel}" if rel else "This PC  ›  Windows (C:)"
+
+              def _sync_chrome(self):
+                  self.btn_back.set_sensitive(self.history_idx > 0)
+                  self.btn_fwd.set_sensitive(self.history_idx < len(self.history) - 1)
+                  self.btn_up.set_sensitive(self.current_view != "__thispc__")
+                  in_folder = self.current_view != "__thispc__"
+                  self.btn_new.set_sensitive(in_folder)
+                  self.btn_ren.set_sensitive(in_folder)
+                  self.btn_del.set_sensitive(in_folder)
+                  title = "This PC" if not in_folder else (os.path.basename(self.current_view.rstrip("/")) or "Windows (C:)")
+                  for d_title, d_path, *_ in self.drives_cache:
+                      if os.path.normpath(self.current_view) == os.path.normpath(d_path):
+                          title = d_title
+                          break
+                  self.set_title(title)
+                  self.addr_lbl.set_text(self._format_addr(self.current_view))
+                  for k, btn in self.side_btns.items():
+                      ctx = btn.get_style_context()
+                      if os.path.normpath(k) == os.path.normpath(self.current_view) or (k == self.current_view):
+                          ctx.add_class("active")
+                      else:
+                          ctx.remove_class("active")
+
+              def navigate(self, target, push_history=True):
+                  if target != "__thispc__":
+                      if not os.path.isdir(target):
+                          return
+                      target = os.path.normpath(target)
+                  if push_history:
+                      if self.history_idx >= 0 and self.history[self.history_idx] == target:
+                          self.refresh_current()
+                          return
+                      self.history = self.history[:self.history_idx + 1]
+                      self.history.append(target)
+                      self.history_idx = len(self.history) - 1
+                  self.current_view = target
+                  self.search_entry.set_text("")
+                  self._sync_chrome()
+                  if target == "__thispc__":
+                      self.stack.set_visible_child_name("thispc")
+                      self.populate_drives()
+                  else:
+                      self.stack.set_visible_child_name("folder")
+                      self.populate_folder(target)
+
+              def go_back(self):
+                  if self.history_idx > 0:
+                      self.history_idx -= 1
+                      self.navigate(self.history[self.history_idx], push_history=False)
+
+              def go_forward(self):
+                  if self.history_idx < len(self.history) - 1:
+                      self.history_idx += 1
+                      self.navigate(self.history[self.history_idx], push_history=False)
+
+              def go_up(self):
+                  if self.current_view == "__thispc__":
+                      return
+                  cur = os.path.normpath(self.current_view)
+                  for _t, d_path, *_ in self.drives_cache:
+                      if cur == os.path.normpath(d_path):
+                          self.navigate("__thispc__")
+                          return
+                  parent = os.path.dirname(cur)
+                  if parent == cur:
+                      self.navigate("__thispc__")
+                  else:
+                      self.navigate(parent)
+
+              def refresh_current(self):
+                  if self.current_view == "__thispc__":
+                      self.populate_drives()
+                  else:
+                      self.populate_folder(self.current_view, self.search_entry.get_text().strip())
+
+              def on_search_changed(self):
+                  if self.current_view != "__thispc__":
+                      self.populate_folder(self.current_view, self.search_entry.get_text().strip())
+
+              def _update_status(self, item_count):
+                  ram = get_real_ram()
+                  if ram:
+                      ram_total, ram_avail = ram
+                      self.status_lbl.set_text(f"{item_count} items   |   RAM: {fmt_gb(ram_avail)} free of {fmt_gb(ram_total)}")
+                  else:
+                      self.status_lbl.set_text(f"{item_count} items")
+
+              def _highlight_selected_drive(self):
+                  for d_path, eb in self.drive_rows.items():
+                      ctx = eb.get_style_context()
+                      if d_path == self.selected_drive_path:
+                          ctx.add_class("selected")
+                      else:
+                          ctx.remove_class("selected")
 
               def populate_drives(self):
                   for ch in self.drives_box.get_children():
                       self.drives_box.remove(ch)
-                  drives = get_drives()
-                  for title, open_target, total, used, free, is_os in drives:
-                      btn = Gtk.Button()
-                      btn.set_relief(Gtk.ReliefStyle.NONE)
-                      btn.get_style_context().add_class("thispc-drive")
-                      row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                  self.drive_rows = {}
+                  self.drives_cache = get_drives()
+                  for title, open_target, total, used, free, is_os in self.drives_cache:
+                      eb = Gtk.EventBox()
+                      eb.set_visible_window(True)
+                      eb.get_style_context().add_class("tpc-drive")
+                      if self.selected_drive_path == open_target:
+                          eb.get_style_context().add_class("selected")
+                      eb.set_tooltip_text(f"Space free: {fmt_gb(free)}\nTotal size: {fmt_gb(total)}")
+                      eb.set_halign(Gtk.Align.START)
 
+                      row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
                       pb_img = self.pb_os if is_os else self.pb_data
-                      if pb_img is not None:
-                          ico = Gtk.Image.new_from_pixbuf(pb_img)
-                      else:
-                          ico = Gtk.Image.new_from_icon_name("drive-harddisk", Gtk.IconSize.DIALOG)
+                      ico = Gtk.Image.new_from_pixbuf(pb_img) if pb_img is not None else Gtk.Image.new_from_icon_name("drive-harddisk", Gtk.IconSize.DIALOG)
                       row.pack_start(ico, False, False, 0)
 
                       col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                       t_lbl = Gtk.Label(label=title)
                       t_lbl.set_xalign(0.0)
-                      t_lbl.get_style_context().add_class("thispc-title")
+                      t_lbl.get_style_context().add_class("tpc-dtitle")
                       col.pack_start(t_lbl, False, False, 0)
 
                       frac = (used / total) if total > 0 else 0.0
                       pb = Gtk.ProgressBar()
                       pb.set_fraction(max(0.0, min(1.0, frac)))
-                      pb.set_size_request(255, -1)
+                      pb.set_size_request(248, -1)
                       if frac >= 0.9:
                           pb.get_style_context().add_class("warn")
                       col.pack_start(pb, False, False, 0)
 
-                      s_lbl = Gtk.Label(label="{} free of {}".format(fmt_gb(free), fmt_gb(total)))
+                      s_lbl = Gtk.Label(label=f"{fmt_gb(free)} free of {fmt_gb(total)}")
                       s_lbl.set_xalign(0.0)
-                      s_lbl.get_style_context().add_class("thispc-sub")
+                      s_lbl.get_style_context().add_class("tpc-dsub")
                       col.pack_start(s_lbl, False, False, 0)
 
                       row.pack_start(col, False, False, 0)
-                      btn.add(row)
-                      btn.set_halign(Gtk.Align.START)
-                      btn.connect("clicked", lambda _w, t=open_target: open_in_thunar(t))
-                      self.drives_box.pack_start(btn, False, False, 0)
-
-                  ram = get_real_ram()
-                  if ram:
-                      ram_total, ram_avail = ram
-                      self.status_lbl.set_text("{} items   |   Memory (RAM): {} free of {}".format(len(drives), fmt_gb(ram_avail), fmt_gb(ram_total)))
-                  else:
-                      self.status_lbl.set_text("{} items".format(len(drives)))
+                      eb.add(row)
+                      eb.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+                      eb.connect("button-press-event", self.on_drive_press, open_target)
+                      self.drive_rows[open_target] = eb
+                      self.drives_box.pack_start(eb, False, False, 0)
+                  self.drives_box.set_visible(self.drives_expanded)
                   self.drives_box.show_all()
+                  self._update_status(len(self.drives_cache))
 
-          win = ThisPCWindow()
+              def on_drive_press(self, _widget, event, target):
+                  self.selected_drive_path = target
+                  if event.type == Gdk.EventType._2BUTTON_PRESS and event.button == 1:
+                      self.navigate(target)
+                      return True
+                  self._highlight_selected_drive()
+                  if event.button == 3:
+                      menu = Gtk.Menu()
+                      mi_open = Gtk.MenuItem(label="Open")
+                      mi_open.connect("activate", lambda *_: self.navigate(target))
+                      menu.append(mi_open)
+                      mi_th = Gtk.MenuItem(label="Open in Thunar")
+                      mi_th.connect("activate", lambda *_: spawn_bg(["thunar", target]))
+                      menu.append(mi_th)
+                      menu.show_all()
+                      menu.popup_at_pointer(event)
+                      return True
+                  return True
+
+              def populate_folder(self, folder_path, query=""):
+                  self.store.clear()
+                  q = query.lower()
+                  entries = []
+                  try:
+                      with os.scandir(folder_path) as it:
+                          for e in it:
+                              name = e.name
+                              if q and q not in name.lower():
+                                  continue
+                              try:
+                                  is_dir = e.is_dir(follow_symlinks=True)
+                                  st = e.stat(follow_symlinks=False)
+                                  mtime = st.st_mtime
+                                  size = 0 if is_dir else st.st_size
+                              except Exception:
+                                  is_dir = False
+                                  mtime = 0
+                                  size = 0
+                              entries.append((not is_dir, name.lower(), name, e.path, is_dir, mtime, size))
+                  except Exception as exc:
+                      self._update_status(0)
+                      self.status_lbl.set_text(f"Cannot open folder: {exc}")
+                      return
+                  entries.sort()
+                  for _grp, _low, name, full_path, is_dir, mtime, size in entries:
+                      dt_str = datetime.datetime.fromtimestamp(mtime).strftime("%m/%d/%Y %I:%M %p") if mtime > 0 else ""
+                      typ_str = "File folder" if is_dir else ((os.path.splitext(name)[1].lstrip(".").upper() + " File") if "." in name else "File")
+                      sz_str = "" if is_dir else fmt_size(size)
+                      ico = self.pb_folder if is_dir else self.pb_file
+                      self.store.append([ico, name, dt_str, typ_str, sz_str, full_path, is_dir, float(mtime), int(size)])
+                  self._update_status(len(entries))
+
+              def _get_selected_entry(self):
+                  model, itr = self.tree.get_selection().get_selected()
+                  if itr is None:
+                      return None
+                  return (model[itr][5], model[itr][1], bool(model[itr][6]))
+
+              def on_row_activated(self, _tv, _path, _col):
+                  sel = self._get_selected_entry()
+                  if not sel:
+                      return
+                  full_path, _name, is_dir = sel
+                  if is_dir:
+                      self.navigate(full_path)
+                  else:
+                      spawn_bg(["xdg-open", full_path])
+
+              def on_tree_button_press(self, _tv, event):
+                  if event.button != 3:
+                      return False
+                  hit = self.tree.get_path_at_pos(int(event.x), int(event.y))
+                  if hit:
+                      self.tree.get_selection().select_path(hit[0])
+                  menu = Gtk.Menu()
+                  sel = self._get_selected_entry() if hit else None
+                  if sel:
+                      mi_o = Gtk.MenuItem(label="Open")
+                      mi_o.connect("activate", lambda *_: self.navigate(sel[0]) if sel[2] else spawn_bg(["xdg-open", sel[0]]))
+                      menu.append(mi_o)
+                      mi_r = Gtk.MenuItem(label="Rename")
+                      mi_r.connect("activate", lambda *_: self.rename_selected())
+                      menu.append(mi_r)
+                      mi_d = Gtk.MenuItem(label="Delete")
+                      mi_d.connect("activate", lambda *_: self.delete_selected())
+                      menu.append(mi_d)
+                      menu.append(Gtk.SeparatorMenuItem())
+                  mi_nf = Gtk.MenuItem(label="New folder")
+                  mi_nf.connect("activate", lambda *_: self.create_new_folder())
+                  menu.append(mi_nf)
+                  mi_th = Gtk.MenuItem(label="Open in Thunar")
+                  mi_th.connect("activate", lambda *_: spawn_bg(["thunar", self.current_view]))
+                  menu.append(mi_th)
+                  menu.show_all()
+                  menu.popup_at_pointer(event)
+                  return True
+
+              def on_key_press(self, _w, event):
+                  if event.keyval == Gdk.KEY_BackSpace and not self.search_entry.has_focus():
+                      self.go_back()
+                      return True
+                  if event.keyval == Gdk.KEY_Return and self.current_view == "__thispc__" and self.selected_drive_path:
+                      self.navigate(self.selected_drive_path)
+                      return True
+                  if event.keyval == Gdk.KEY_Delete and self.current_view != "__thispc__" and not self.search_entry.has_focus():
+                      self.delete_selected()
+                      return True
+                  if event.keyval == Gdk.KEY_F5:
+                      self.refresh_current()
+                      return True
+                  return False
+
+              def _prompt_text(self, title, initial=""):
+                  dlg = Gtk.Dialog(title=title, transient_for=self, flags=0)
+                  dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+                  box = dlg.get_content_area()
+                  box.set_border_width(12)
+                  entry = Gtk.Entry()
+                  entry.set_text(initial)
+                  entry.set_activates_default(True)
+                  box.add(entry)
+                  dlg.set_default_response(Gtk.ResponseType.OK)
+                  dlg.show_all()
+                  resp = dlg.run()
+                  val = entry.get_text().strip()
+                  dlg.destroy()
+                  return val if resp == Gtk.ResponseType.OK and val else None
+
+              def _show_error(self, msg):
+                  dlg = Gtk.MessageDialog(transient_for=self, flags=0, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK, text=msg)
+                  dlg.run()
+                  dlg.destroy()
+
+              def create_new_folder(self):
+                  if self.current_view == "__thispc__":
+                      return
+                  name = self._prompt_text("New folder", "New folder")
+                  if not name:
+                      return
+                  try:
+                      os.mkdir(os.path.join(self.current_view, name))
+                      self.refresh_current()
+                  except Exception as exc:
+                      self._show_error(str(exc))
+
+              def rename_selected(self):
+                  sel = self._get_selected_entry()
+                  if not sel:
+                      return
+                  full_path, old_name, _is_dir = sel
+                  new_name = self._prompt_text("Rename", old_name)
+                  if not new_name or new_name == old_name:
+                      return
+                  try:
+                      os.rename(full_path, os.path.join(os.path.dirname(full_path), new_name))
+                      self.refresh_current()
+                  except Exception as exc:
+                      self._show_error(str(exc))
+
+              def delete_selected(self):
+                  sel = self._get_selected_entry()
+                  if not sel:
+                      return
+                  full_path, _name, _is_dir = sel
+                  try:
+                      r = subprocess.run(["gio", "trash", full_path], capture_output=True)
+                      if r.returncode != 0:
+                          self._show_error((r.stderr.decode("utf-8", errors="ignore") or "Could not move item to Recycle Bin").strip())
+                          return
+                      subprocess.run([os.path.join(HOME, ".local", "bin", "syed-sync-recycle-bin")], capture_output=True)
+                      self.refresh_current()
+                  except Exception as exc:
+                      self._show_error(str(exc))
+
+          init_arg = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else "__thispc__"
+          win = ThisPCWindow(init_arg)
           win.connect("destroy", Gtk.main_quit)
           Gtk.main()
           PYTHISPC
@@ -2069,7 +2521,7 @@ jobs:
             echo "file://$HOME/Pictures Pictures"
             echo "file://$HOME/Music Music"
             echo "file://$HOME/Videos Videos"
-            [ -d /mnt ] && echo "file:///mnt Local Disk (D:)" || echo "file:///tmp Local Disk (D:)"
+            [ -d /mnt ] && echo "file:///mnt Temp (D:)" || echo "file:///tmp Temp (D:)"
           } > "$HOME/.config/gtk-3.0/bookmarks"
 
           # Create ONLY the 5 requested clickable Desktop shortcuts (final order: Microsoft Edge -> This PC -> Google Chrome -> Firefox -> Recycle Bin)
@@ -2085,15 +2537,15 @@ jobs:
           Terminal=false
           StartupNotify=true
           Categories=System;FileManager;
-          Actions=LocalC;LocalD;
+          Actions=WindowsC;TempD;
 
-          [Desktop Action LocalC]
-          Name=Open Local Disk (C:)
-          Exec=sh -c 'exec thunar /'
+          [Desktop Action WindowsC]
+          Name=Open Windows (C:)
+          Exec=$LAUNCH_BIN /usr/bin/python3 $HOME/.local/bin/syed-this-pc /
 
-          [Desktop Action LocalD]
-          Name=Open Local Disk (D:)
-          Exec=sh -c 'if [ -d /mnt ]; then exec thunar /mnt; else exec thunar /tmp; fi'
+          [Desktop Action TempD]
+          Name=Open Temp (D:)
+          Exec=sh -c 'if [ -d /mnt ]; then exec $LAUNCH_BIN /usr/bin/python3 $HOME/.local/bin/syed-this-pc /mnt; else exec $LAUNCH_BIN /usr/bin/python3 $HOME/.local/bin/syed-this-pc /tmp; fi'
           EOF
 
           cat << EOF > "$HOME/Desktop/Recycle Bin.desktop"
