@@ -1656,7 +1656,7 @@ jobs:
             ensure_dbus
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
-            if [ -n "$scr_w" ] && [ -n "$scr_h" ] && [ ! -f "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" ] && [ ! -f /tmp/syed-icons-ordered.done ]; then
+            if [ -n "$scr_w" ] && [ -n "$scr_h" ] && [ ! -f "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" ]; then
               write_desktop_icon_order "${scr_w}x${scr_h}"
             fi
             xfdesktop --reload 2>/dev/null || true
@@ -1776,7 +1776,7 @@ jobs:
           EOF
           chmod +x "$HOME/.vnc/xstartup"
 
-          # Real Windows-11 style "This PC" app showing LIVE Windows (C:) and Temporary Storage (D:) disk stats
+          # Real Windows-style "This PC" showing ONLY real live Devices and drives (Local Disk C: + real second mount) & live RAM
           cat << 'PYTHISPC' > "$HOME/.local/bin/syed-this-pc"
           #!/usr/bin/env python3
           import os, shutil, subprocess, sys
@@ -1784,32 +1784,68 @@ jobs:
           try:
               import gi
               gi.require_version("Gtk", "3.0")
-              from gi.repository import Gtk, GdkPixbuf
+              from gi.repository import Gtk, GdkPixbuf, GLib
           except Exception:
-              os.execvp("thunar", ["thunar", os.path.expanduser("~")])
+              os.execvp("thunar", ["thunar", "/"])
 
           HOME = os.path.expanduser("~")
           ICON_DIR = os.path.join(HOME, ".local", "share", "icons")
 
           CSS = b"""
-          window.thispc { background-color: #f4f7fc; color: #0f172a; }
-          .thispc-header { background-color: #eef3fb; border-bottom: 1px solid #d7e0ec; padding: 8px 12px; }
-          .thispc-addr { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 10px; color: #0f172a; font-weight: 600; }
-          .thispc-sidebar { background-color: #f3f6fb; border-right: 1px solid #dce4ef; padding: 8px 6px; }
-          .thispc-sidebtn { background: transparent; border: none; border-radius: 6px; padding: 6px 10px; color: #1e293b; font-size: 12.5px; }
-          .thispc-sidebtn:hover { background-color: rgba(15, 23, 42, 0.06); }
+          window.thispc { background-color: #ffffff; color: #1e293b; }
+          .thispc-header { background-color: #f3f6fb; border-bottom: 1px solid #d7e0ec; padding: 6px 10px; }
+          .thispc-addr { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; padding: 3px 10px; color: #0f172a; font-size: 12.5px; }
+          .thispc-sidebar { background-color: #f8fafc; border-right: 1px solid #e2e8f0; padding: 8px 6px; }
+          .thispc-sidebtn { background: transparent; border: none; border-radius: 4px; padding: 5px 10px; color: #1e293b; font-size: 12px; }
+          .thispc-sidebtn:hover { background-color: #e8f1fc; }
           .thispc-sidebtn.active { background-color: #dcebfa; color: #0f172a; font-weight: 700; }
           .thispc-main { background-color: #ffffff; padding: 14px 18px; }
-          .thispc-sec { font-weight: 700; font-size: 13px; color: #0f172a; }
-          .thispc-card { background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; }
-          .thispc-card:hover { background-color: #eef6ff; border-color: #93c5fd; }
+          .thispc-sec { font-size: 13.5px; font-weight: 600; color: #1e3a8a; }
+          .thispc-drive { background-color: transparent; border: 1px solid transparent; border-radius: 4px; padding: 8px 10px; }
+          .thispc-drive:hover { background-color: #e5f3ff; border-color: #99d1ff; }
           .thispc-title { font-weight: 600; font-size: 12.5px; color: #0f172a; }
-          .thispc-sub { font-size: 11px; color: #475569; }
-          progressbar trough { min-height: 11px; border-radius: 3px; background-color: #e2e8f0; border: 1px solid #cbd5e1; }
-          progressbar progress { min-height: 9px; border-radius: 2px; background-color: #0078d4; }
-          progressbar.warn progress { background-color: #e81123; }
+          .thispc-sub { font-size: 11.5px; color: #475569; }
+          progressbar trough { min-height: 13px; border-radius: 1px; background-color: #e6e6e6; border: 1px solid #bcbcbc; }
+          progressbar progress { min-height: 11px; border-radius: 0px; background-color: #0078d4; }
+          progressbar.warn progress { background-color: #da2626; }
           .thispc-status { background-color: #f3f6fb; border-top: 1px solid #dce4ef; padding: 4px 12px; font-size: 11px; color: #475569; }
           """
+
+          DRIVE_SVG_BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" width="64" height="52">
+            <polygon points="10,22 54,22 60,34 4,34" fill="#d4d8de"/>
+            <polygon points="10,22 54,22 56,26 8,26" fill="#e5e8ed"/>
+            <rect x="4" y="34" width="56" height="14" rx="2" fill="#3a3d42"/>
+            <rect x="6" y="36" width="52" height="10" rx="1" fill="#2b2e33"/>
+            <rect x="4" y="45" width="56" height="3" rx="1" fill="#1f2226"/>
+            <circle cx="12" cy="41" r="2.2" fill="#22c55e"/>
+            <circle cx="12" cy="41" r="1.0" fill="#bbf7d0"/>
+          </svg>"""
+
+          DRIVE_SVG_WIN = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52" width="64" height="52">
+            <polygon points="10,22 54,22 60,34 4,34" fill="#d4d8de"/>
+            <polygon points="10,22 54,22 56,26 8,26" fill="#e5e8ed"/>
+            <rect x="4" y="34" width="56" height="14" rx="2" fill="#3a3d42"/>
+            <rect x="6" y="36" width="52" height="10" rx="1" fill="#2b2e33"/>
+            <rect x="4" y="45" width="56" height="3" rx="1" fill="#1f2226"/>
+            <circle cx="12" cy="41" r="2.2" fill="#22c55e"/>
+            <circle cx="12" cy="41" r="1.0" fill="#bbf7d0"/>
+            <g transform="translate(2,2)">
+              <rect x="0" y="0" width="9" height="9" fill="#0078d4"/>
+              <rect x="10.5" y="0" width="9" height="9" fill="#0078d4"/>
+              <rect x="0" y="10.5" width="9" height="9" fill="#0078d4"/>
+              <rect x="10.5" y="10.5" width="9" height="9" fill="#0078d4"/>
+            </g>
+          </svg>"""
+
+          def make_drive_pixbuf(is_os_drive):
+              try:
+                  svg_bytes = (DRIVE_SVG_WIN if is_os_drive else DRIVE_SVG_BASE).encode("utf-8")
+                  loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+                  loader.write(svg_bytes)
+                  loader.close()
+                  return loader.get_pixbuf()
+              except Exception:
+                  return None
 
           def fmt_gb(num_bytes):
               return "{:.1f} GB".format(num_bytes / (1024 ** 3))
@@ -1819,33 +1855,59 @@ jobs:
               env.setdefault("PULSE_SERVER", "unix:/tmp/pulse-syed.sock")
               subprocess.Popen(["thunar", target], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
+          def get_real_ram():
+              try:
+                  total_kb = 0
+                  avail_kb = 0
+                  with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                      for line in f:
+                          if line.startswith("MemTotal:"):
+                              total_kb = int(line.split()[1])
+                          elif line.startswith("MemAvailable:"):
+                              avail_kb = int(line.split()[1])
+                  if total_kb > 0:
+                      return (total_kb * 1024, avail_kb * 1024)
+              except Exception:
+                  pass
+              return None
+
           def get_drives():
               drives = []
-              # Windows (C:) -> real root disk
+              seen_devs = set()
+              # Real OS Drive: Local Disk (C:) -> root /
               try:
+                  st_root = os.stat("/")
+                  seen_devs.add(st_root.st_dev)
                   u = shutil.disk_usage("/")
-                  drives.append(("Windows (C:)", HOME, "/", u.total, u.used, u.free, "system"))
+                  drives.append(("Local Disk (C:)", "/", u.total, u.used, u.free, True))
               except Exception:
                   pass
-              # Temporary Storage (D:) -> real /mnt if distinct mount on runner, else /tmp
-              d_path = "/mnt"
-              try:
-                  if not (os.path.isdir("/mnt") and os.path.ismount("/mnt")):
-                      d_path = "/tmp"
-                  u2 = shutil.disk_usage(d_path)
-                  if os.path.realpath(d_path) != "/" and (d_path != "/tmp" or os.path.ismount("/tmp")):
-                      drives.append(("Temporary Storage (D:)", d_path, d_path, u2.total, u2.used, u2.free, "temp"))
-                  else:
-                      # Still expose real storage directory (D:) so both C: and D: are usable & live
-                      drives.append(("Temporary Storage (D:)", d_path, d_path, u2.total, u2.used, u2.free, "temp"))
-              except Exception:
-                  pass
+              # Real second storage drive(s) strictly by distinct filesystem device (never dummy duplicates!)
+              candidates = ["/mnt", "/media", "/run/media", "/data", "/home", "/tmp"]
+              next_letter = ord("D")
+              for p in candidates:
+                  if not os.path.isdir(p):
+                      continue
+                  try:
+                      st = os.stat(p)
+                      if st.st_dev in seen_devs:
+                          continue
+                      u = shutil.disk_usage(p)
+                      if u.total < 256 * 1024 * 1024:
+                          continue
+                      seen_devs.add(st.st_dev)
+                      drives.append((f"Local Disk ({chr(next_letter)}:)", p, u.total, u.used, u.free, False))
+                      next_letter += 1
+                      if next_letter > ord("G"):
+                          break
+                  except Exception:
+                      pass
               return drives
 
           class ThisPCWindow(Gtk.Window):
               def __init__(self):
                   super().__init__(title="This PC")
-                  self.set_default_size(680, 420)
+                  self.set_default_size(640, 390)
                   self.set_position(Gtk.WindowPosition.CENTER)
                   self.get_style_context().add_class("thispc")
                   icon_path = os.path.join(ICON_DIR, "syed-win11-thispc.svg")
@@ -1855,6 +1917,9 @@ jobs:
                       except Exception:
                           pass
 
+                  self.pb_os = make_drive_pixbuf(True)
+                  self.pb_data = make_drive_pixbuf(False)
+
                   prov = Gtk.CssProvider()
                   prov.load_from_data(CSS)
                   Gtk.StyleContext.add_provider_for_screen(self.get_screen(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -1862,7 +1927,6 @@ jobs:
                   outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
                   self.add(outer)
 
-                  # Header / address bar
                   hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
                   hdr.get_style_context().add_class("thispc-header")
                   btn_home = Gtk.Button(label="Home")
@@ -1879,12 +1943,11 @@ jobs:
                   hdr.pack_end(btn_ref, False, False, 0)
                   outer.pack_start(hdr, False, False, 0)
 
-                  # Body: sidebar + drives grid
                   body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
                   outer.pack_start(body, True, True, 0)
 
                   sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-                  sidebar.set_size_request(148, -1)
+                  sidebar.set_size_request(142, -1)
                   sidebar.get_style_context().add_class("thispc-sidebar")
                   side_items = [
                       ("Home", HOME, False),
@@ -1917,37 +1980,8 @@ jobs:
                   sec_lbl.get_style_context().add_class("thispc-sec")
                   main.pack_start(sec_lbl, False, False, 0)
 
-                  self.drives_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+                  self.drives_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
                   main.pack_start(self.drives_box, False, False, 0)
-
-                  # Quick User Folders row below drives
-                  sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
-                  main.pack_start(sep, False, False, 6)
-                  fld_lbl = Gtk.Label(label="Folders")
-                  fld_lbl.set_xalign(0.0)
-                  fld_lbl.get_style_context().add_class("thispc-sec")
-                  main.pack_start(fld_lbl, False, False, 0)
-
-                  fld_grid = Gtk.FlowBox()
-                  fld_grid.set_selection_mode(Gtk.SelectionMode.NONE)
-                  fld_grid.set_max_children_per_line(3)
-                  fld_grid.set_column_spacing(8)
-                  fld_grid.set_row_spacing(8)
-                  for name in ("Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos"):
-                      fp = os.path.join(HOME, name)
-                      fb = Gtk.Button()
-                      fb.get_style_context().add_class("thispc-card")
-                      fh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-                      fi = Gtk.Image.new_from_icon_name("folder", Gtk.IconSize.DND)
-                      fh.pack_start(fi, False, False, 0)
-                      fl = Gtk.Label(label=name)
-                      fl.get_style_context().add_class("thispc-title")
-                      fh.pack_start(fl, False, False, 0)
-                      fb.add(fh)
-                      fb.connect("clicked", lambda _w, p=fp: open_in_thunar(p))
-                      fld_grid.add(fb)
-                  main.pack_start(fld_grid, False, False, 0)
-
                   body.pack_start(main, True, True, 0)
 
                   self.status_lbl = Gtk.Label(label="")
@@ -1956,20 +1990,32 @@ jobs:
                   outer.pack_end(self.status_lbl, False, False, 0)
 
                   self.populate_drives()
+                  GLib.timeout_add_seconds(3, self._refresh_tick)
                   self.show_all()
+
+              def _refresh_tick(self):
+                  if self.get_visible():
+                      self.populate_drives()
+                  return True
 
               def populate_drives(self):
                   for ch in self.drives_box.get_children():
                       self.drives_box.remove(ch)
                   drives = get_drives()
-                  for title, open_target, _mount, total, used, free, _kind in drives:
+                  for title, open_target, total, used, free, is_os in drives:
                       btn = Gtk.Button()
-                      btn.get_style_context().add_class("thispc-card")
+                      btn.set_relief(Gtk.ReliefStyle.NONE)
+                      btn.get_style_context().add_class("thispc-drive")
                       row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-                      ico = Gtk.Image.new_from_icon_name("drive-harddisk", Gtk.IconSize.DIALOG)
+
+                      pb_img = self.pb_os if is_os else self.pb_data
+                      if pb_img is not None:
+                          ico = Gtk.Image.new_from_pixbuf(pb_img)
+                      else:
+                          ico = Gtk.Image.new_from_icon_name("drive-harddisk", Gtk.IconSize.DIALOG)
                       row.pack_start(ico, False, False, 0)
 
-                      col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                      col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
                       t_lbl = Gtk.Label(label=title)
                       t_lbl.set_xalign(0.0)
                       t_lbl.get_style_context().add_class("thispc-title")
@@ -1978,7 +2024,7 @@ jobs:
                       frac = (used / total) if total > 0 else 0.0
                       pb = Gtk.ProgressBar()
                       pb.set_fraction(max(0.0, min(1.0, frac)))
-                      pb.set_size_request(240, -1)
+                      pb.set_size_request(255, -1)
                       if frac >= 0.9:
                           pb.get_style_context().add_class("warn")
                       col.pack_start(pb, False, False, 0)
@@ -1988,11 +2034,18 @@ jobs:
                       s_lbl.get_style_context().add_class("thispc-sub")
                       col.pack_start(s_lbl, False, False, 0)
 
-                      row.pack_start(col, True, True, 0)
+                      row.pack_start(col, False, False, 0)
                       btn.add(row)
+                      btn.set_halign(Gtk.Align.START)
                       btn.connect("clicked", lambda _w, t=open_target: open_in_thunar(t))
                       self.drives_box.pack_start(btn, False, False, 0)
-                  self.status_lbl.set_text("{} items".format(len(drives)))
+
+                  ram = get_real_ram()
+                  if ram:
+                      ram_total, ram_avail = ram
+                      self.status_lbl.set_text("{} items   |   Memory (RAM): {} free of {}".format(len(drives), fmt_gb(ram_avail), fmt_gb(ram_total)))
+                  else:
+                      self.status_lbl.set_text("{} items".format(len(drives)))
                   self.drives_box.show_all()
 
           win = ThisPCWindow()
@@ -2013,7 +2066,7 @@ jobs:
             [ -d /mnt ] && echo "file:///mnt Temporary%20Storage%20(D:)" || echo "file:///tmp Temporary%20Storage%20(D:)"
           } > "$HOME/.config/gtk-3.0/bookmarks"
 
-          # Create ONLY the 5 requested clickable Desktop shortcuts in EXACT order: This PC -> Recycle Bin -> Firefox -> Google Chrome -> Microsoft Edge
+          # Create ONLY the 5 requested clickable Desktop shortcuts (final order: Microsoft Edge -> This PC -> Google Chrome -> Firefox -> Recycle Bin)
           rm -f "$HOME/.local/share/applications/syed-chrome.desktop" "$HOME/Desktop/Files.desktop" "$HOME/Desktop/Terminal.desktop"
           cat << EOF > "$HOME/Desktop/This PC.desktop"
           [Desktop Entry]
@@ -2026,14 +2079,14 @@ jobs:
           Terminal=false
           StartupNotify=true
           Categories=System;FileManager;
-          Actions=WindowsC;TempD;
+          Actions=LocalC;LocalD;
 
-          [Desktop Action WindowsC]
-          Name=Open Windows (C:)
-          Exec=sh -c 'exec thunar "$HOME"'
+          [Desktop Action LocalC]
+          Name=Open Local Disk (C:)
+          Exec=sh -c 'exec thunar /'
 
-          [Desktop Action TempD]
-          Name=Open Temporary Storage (D:)
+          [Desktop Action LocalD]
+          Name=Open Local Disk (D:)
           Exec=sh -c 'if [ -d /mnt ]; then exec thunar /mnt; else exec thunar /tmp; fi'
           EOF
 
