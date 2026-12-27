@@ -1657,7 +1657,16 @@ jobs:
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
             if [ -n "$scr_w" ] && [ -n "$scr_h" ] && [ ! -f "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" ]; then
-              write_desktop_icon_order "${scr_w}x${scr_h}"
+              if [ -f /tmp/syed-icons-ordered.done ]; then
+                _LATEST_RC=$(ls -1t "$HOME/.config/xfce4/desktop/icons.screen"*.rc 2>/dev/null | head -n 1 || true)
+                if [ -n "$_LATEST_RC" ] && [ -s "$_LATEST_RC" ]; then
+                  cp -f "$_LATEST_RC" "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" 2>/dev/null || true
+                else
+                  write_desktop_icon_order "${scr_w}x${scr_h}"
+                fi
+              else
+                write_desktop_icon_order "${scr_w}x${scr_h}"
+              fi
             fi
             xfdesktop --reload 2>/dev/null || true
             if [ -n "$scr_h" ] && [ "$scr_h" -gt 200 ] 2>/dev/null && pgrep -x xfce4-panel >/dev/null 2>&1; then
@@ -3289,6 +3298,15 @@ jobs:
             sleep 1
           done
 
+          # 4b. Flush xfdesktop cleanly so recently moved desktop icon positions (row/col) write to disk before archiving
+          if pgrep -x xfdesktop >/dev/null 2>&1; then
+            DISPLAY="${DISPLAY:-:1}" xfdesktop --quit 2>/dev/null || pkill -TERM -x xfdesktop 2>/dev/null || true
+            for _xw in 1 2 3 4 5 6 7 8 9 10; do
+              pgrep -x xfdesktop >/dev/null 2>&1 || break
+              sleep 0.2
+            done
+          fi
+
           # 5. Collect exact user-owned paths relative to $HOME (skip volatile caches/locks/system files)
           # Includes .config/xfce4/desktop so moved desktop icons stay in their exact x/y spots on next loop!
           ITEMS=()
@@ -3448,6 +3466,15 @@ jobs:
           if [ -d "$STAGE/.config/xfce4/desktop" ] && [ -n "$(ls -A "$STAGE/.config/xfce4/desktop" 2>/dev/null | head -n 1)" ]; then
             _HAS_SAVED_ICONS=1
             touch /tmp/syed-icons-ordered.done
+            _SAVED_LATEST=$(ls -1t "$HOME/.config/xfce4/desktop/icons.screen"*.rc 2>/dev/null | head -n 1 || true)
+            if [ -n "$_SAVED_LATEST" ] && [ -s "$_SAVED_LATEST" ]; then
+              for _target_rc in "icons.screen0.rc" "icons.screen.latest.rc" "icons.screen0-1280x720.rc"; do
+                _tp="$HOME/.config/xfce4/desktop/$_target_rc"
+                if [ ! -f "$_tp" ] && [ "$_tp" != "$_SAVED_LATEST" ]; then
+                  cp -f "$_SAVED_LATEST" "$_tp" 2>/dev/null || true
+                fi
+              done
+            fi
           else
             python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
           fi
