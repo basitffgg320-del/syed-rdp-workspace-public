@@ -4229,6 +4229,8 @@ jobs:
           END_TS=$(( $(date +%s) + LOOP_SEC ))
           LAST_BEAT=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
+          SAVED_HOST=$(python3 -c 'import json; print(json.load(open("connection-details.json")).get("viewerHost",""))' 2>/dev/null || true)
+          DEAD_TUNNEL_TICKS=0
           echo "Starting Loop ${LOOP_INDEX}/3 (5 hours active)..."
 
           pid_alive() {
@@ -4274,20 +4276,46 @@ jobs:
               disown 2>/dev/null || true
             fi
 
-            # Auto-restart tunnel in-place instead of killing the whole 5-hour loop on transient disconnects
+            # Monitor tunnel health; if process exited, the old random hostname is permanently lost on quick/lhr tunnels
+            TUNNEL_PROC_DEAD=0
             if [ "$TUNNEL_KIND" = "cloudflared" ] && ! pid_alive /tmp/syed-cf.pid; then
+              TUNNEL_PROC_DEAD=1
               echo "[$(date -u +%H:%M:%S)] Cloudflare tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
               if [ -x /tmp/cloudflared ]; then
-                setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol http2 < /dev/null >> /tmp/tunnel.log 2>&1 &
+                setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol http2 < /dev/null > /tmp/tunnel.log 2>&1 &
                 echo $! > /tmp/syed-cf.pid
                 disown 2>/dev/null || true
               fi
             fi
             if [ "$TUNNEL_KIND" = "lhr" ] && ! pid_alive /tmp/syed-lhr.pid; then
+              TUNNEL_PROC_DEAD=1
               echo "[$(date -u +%H:%M:%S)] Backup tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
-              setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null >> /tmp/tunnel_lhr.log 2>&1 &
+              setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
               echo $! > /tmp/syed-lhr.pid
               disown 2>/dev/null || true
+            fi
+
+            # Verify published hostname hasn't gone permanently dead (prevents portal sitting on "Tunnel is unresponsive" for hours)
+            if [ "$TUNNEL_PROC_DEAD" -eq 1 ] && [ -n "$SAVED_HOST" ] && [ -f /tmp/probe_wss_rfb.py ]; then
+              if python3 /tmp/probe_wss_rfb.py "$SAVED_HOST" >/dev/null 2>&1; then
+                DEAD_TUNNEL_TICKS=0
+              else
+                DEAD_TUNNEL_TICKS=$((DEAD_TUNNEL_TICKS + 1))
+                if [ "$DEAD_TUNNEL_TICKS" -ge 3 ] && [ "${LOOP_INDEX:-1}" -lt "${TOTAL_LOOPS:-2}" ]; then
+                  echo "[$(date -u +%H:%M:%S)] Published tunnel host $SAVED_HOST died after restart — saving data & handing over to Loop $((LOOP_INDEX + 1))..."
+                  break
+                fi
+              fi
+            elif [ "$DEAD_TUNNEL_TICKS" -gt 0 ] && [ -n "$SAVED_HOST" ] && [ -f /tmp/probe_wss_rfb.py ]; then
+              if python3 /tmp/probe_wss_rfb.py "$SAVED_HOST" >/dev/null 2>&1; then
+                DEAD_TUNNEL_TICKS=0
+              else
+                DEAD_TUNNEL_TICKS=$((DEAD_TUNNEL_TICKS + 1))
+                if [ "$DEAD_TUNNEL_TICKS" -ge 3 ] && [ "${LOOP_INDEX:-1}" -lt "${TOTAL_LOOPS:-2}" ]; then
+                  echo "[$(date -u +%H:%M:%S)] Published tunnel host $SAVED_HOST unreachable (3/3) — saving data & handing over to Loop $((LOOP_INDEX + 1))..."
+                  break
+                fi
+              fi
             fi
 
             sleep 25
