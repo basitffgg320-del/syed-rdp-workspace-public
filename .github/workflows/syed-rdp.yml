@@ -3949,7 +3949,11 @@ jobs:
               from concurrent.futures import ThreadPoolExecutor, as_completed
               ips = []
               seen = set()
-              qname = urllib.parse.quote(hostname)
+              is_cf_quick = hostname.lower().endswith(".trycloudflare.com")
+              # Query parent trycloudflare.com instead of the brand-new random subdomain so we NEVER poison
+              # 1.1.1.1 / 8.8.8.8 / runner DNS with a 60-second negative cache (NXDOMAIN) before propagation!
+              lookup_name = "trycloudflare.com" if is_cf_quick else hostname
+              qname = urllib.parse.quote(lookup_name)
 
               def query_doh(doh_url: str):
                   found = []
@@ -3989,13 +3993,15 @@ jobs:
                   ex.shutdown(wait=False, cancel_futures=True)
 
               try:
-                  for info in socket.getaddrinfo(hostname, 443, socket.AF_INET, socket.SOCK_STREAM):
+                  for info in socket.getaddrinfo(lookup_name, 443, socket.AF_INET, socket.SOCK_STREAM):
                       ip = info[4][0]
                       if ip and ip not in seen:
                           seen.add(ip)
                           ips.append(ip)
               except Exception:
                   pass
+              if is_cf_quick and not ips:
+                  return ["104.16.230.132", "104.16.231.132"]
               return ips
 
           def read_exact(sock, buf: bytearray, n: int) -> bytes:
