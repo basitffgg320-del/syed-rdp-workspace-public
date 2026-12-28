@@ -60,12 +60,12 @@ jobs:
 
           # Disable slow man-db, needrestart, translation downloads & dpkg fsync on ephemeral runner
           echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections 2>/dev/null || true
-          APT_OPTS="-o Acquire::Languages=none -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+          APT_OPTS="-o Acquire::Languages=none -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10 -o Acquire::Retries=2 -o Acquire::ForceIPv4=true -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
           PKGS="xfce4 xfce4-settings xfce4-terminal thunar dbus-x11 shared-mime-info libgdk-pixbuf2.0-bin librsvg2-common xfonts-base x11-xserver-utils tigervnc-standalone-server tigervnc-tools feh wmctrl pulseaudio pulseaudio-utils fonts-liberation fonts-dejavu-core adwaita-icon-theme gnome-themes-extra"
 
           install_stack() {
-            timeout 25 sudo apt-get $APT_OPTS update -qq && \
-              timeout 75 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
+            timeout 15 sudo apt-get $APT_OPTS update -qq && \
+              timeout 38 sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1 apt-get $APT_OPTS install -y -qq --no-install-recommends $PKGS
           }
 
           if ! install_stack; then
@@ -4034,12 +4034,15 @@ jobs:
               masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
               sock.sendall(hdr + mask + masked)
 
+          is_cf_host = host.lower().endswith(".trycloudflare.com")
+          probe_timeout = 2.0 if is_cf_host else 3.8
+
           def probe_ip(ip: str):
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((ip, 443), timeout=2.0)
+              raw = socket.create_connection((ip, 443), timeout=probe_timeout)
               tls = ctx.wrap_socket(raw, server_hostname=host)
               try:
-                  tls.settimeout(2.0)
+                  tls.settimeout(probe_timeout)
                   key = base64.b64encode(os.urandom(16)).decode("ascii")
                   req = (
                       "GET / HTTP/1.1\r\n"
@@ -4099,7 +4102,7 @@ jobs:
               sys.exit(1)
 
           import time as _t
-          _deadline = _t.monotonic() + 5.0
+          _deadline = _t.monotonic() + (5.0 if is_cf_host else 8.0)
           last_exc = None
           for ip in ips[:2]:
               if _t.monotonic() >= _deadline:
@@ -4110,8 +4113,9 @@ jobs:
               except Exception as exc:
                   last_exc = exc
 
-          print(f"WSS probe failed for {host}: {last_exc}", file=sys.stderr)
-          sys.exit(1)
+          msg = str(last_exc)
+          print(f"WSS probe failed for {host}: {msg}", file=sys.stderr)
+          sys.exit(2 if ("HTTP/1.1 530" in msg) else 1)
           PYWSS
 
           # Fast, WebSocket-verified tunnel allocation with PID tracking and multi-round retries so Loops 1-5 stay on Cloudflare
@@ -4162,6 +4166,7 @@ jobs:
               disown 2>/dev/null || true
             fi
 
+            local cf_530_hits=0
             local candidate=""
             local registered=0
             for i in $(seq 1 28); do
@@ -4177,14 +4182,22 @@ jobs:
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
                 local probe_start
                 probe_start=$(date +%s)
-                for probe_delay in 0.15 0.4 0.8 1.2; do
+                for probe_delay in 0.15 0.5 1.0 1.5; do
                   sleep "$probe_delay"
-                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
+                  local rc=0
+                  python3 /tmp/probe_wss_rfb.py "$candidate" || rc=$?
+                  if [ "$rc" -eq 0 ]; then
                     TUNNEL_HOST="$candidate"
                     TUNNEL_READY=1
                     TUNNEL_KIND="cloudflared"
                     echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
+                  fi
+                  if [ "$rc" -eq 2 ]; then
+                    cf_530_hits=$((cf_530_hits + 1))
+                    if [ "$cf_530_hits" -ge 3 ]; then
+                      break
+                    fi
                   fi
                   if [ $(( $(date +%s) - probe_start )) -ge 8 ]; then
                     break
@@ -4224,10 +4237,11 @@ jobs:
             disown 2>/dev/null || true
 
             local failed_a=0 failed_b=0
+            local hits530_a=0 hits530_b=0
             local race_start
             race_start=$(date +%s)
-            for i in $(seq 1 40); do
-              if [ $(( $(date +%s) - race_start )) -ge 16 ]; then
+            for i in $(seq 1 30); do
+              if [ $(( $(date +%s) - race_start )) -ge 11 ]; then
                 break
               fi
               local alive_any=0
@@ -4247,7 +4261,9 @@ jobs:
                 local cand
                 cand=$(grep -oE 'https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com' "$log" 2>/dev/null | sed 's|^https://||' | grep -vE '^(api|www|update|metrics|dash|developers)\.' | grep -E '^[a-z0-9][a-z0-9-]{6,}\.trycloudflare\.com$' | head -n 1 || true)
                 if [ -n "$cand" ] && grep -q "Registered tunnel connection" "$log" 2>/dev/null; then
-                  if python3 /tmp/probe_wss_rfb.py "$cand"; then
+                  local rc=0
+                  python3 /tmp/probe_wss_rfb.py "$cand" || rc=$?
+                  if [ "$rc" -eq 0 ]; then
                     if [ "$slot" = "a" ]; then
                       stop_pid_file "$pf_b"
                       rm -f "$log_b"
@@ -4265,10 +4281,19 @@ jobs:
                     echo "Cloudflare parallel tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
                   fi
+                  if [ "$rc" -eq 2 ]; then
+                    if [ "$slot" = "a" ]; then
+                      hits530_a=$((hits530_a + 1))
+                      [ "$hits530_a" -ge 3 ] && failed_a=1
+                    else
+                      hits530_b=$((hits530_b + 1))
+                      [ "$hits530_b" -ge 3 ] && failed_b=1
+                    fi
+                  fi
                 fi
               done
               [ "$alive_any" -eq 0 ] && break
-              sleep 0.25
+              sleep 0.35
             done
 
             stop_pid_file "$pf_a"
@@ -4278,56 +4303,52 @@ jobs:
           }
 
           try_localhost_run() {
-            rm -f /tmp/tunnel_lhr.log
-            stop_pid_file /tmp/syed-lhr.pid
-            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
-            local lhr_pid=$!
-            echo "$lhr_pid" > /tmp/syed-lhr.pid
-            disown 2>/dev/null || true
+            for lhr_try in 1 2; do
+              rm -f /tmp/tunnel_lhr.log
+              stop_pid_file /tmp/syed-lhr.pid
+              setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
+              local lhr_pid=$!
+              echo "$lhr_pid" > /tmp/syed-lhr.pid
+              disown 2>/dev/null || true
 
-            local candidate=""
-            for i in $(seq 1 30); do
-              if ! kill -0 "$lhr_pid" 2>/dev/null; then
-                echo "Backup tunnel exited early:"
-                tail -n 3 /tmp/tunnel_lhr.log 2>/dev/null || true
-                break
-              fi
-              candidate=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' /tmp/tunnel_lhr.log 2>/dev/null | head -n 1 || true)
-              if [ -n "$candidate" ]; then
-                for probe_delay in 0.3 0.6 0.8 1; do
-                  sleep "$probe_delay"
-                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
-                    TUNNEL_HOST="$candidate"
-                    TUNNEL_READY=1
-                    TUNNEL_KIND="lhr"
-                    echo "Backup HTTPS/WSS tunnel verified: $TUNNEL_HOST"
-                    return 0
-                  fi
-                done
-                break
-              fi
-              sleep 0.3
+              local candidate=""
+              for i in $(seq 1 30); do
+                if ! kill -0 "$lhr_pid" 2>/dev/null; then
+                  echo "Backup tunnel exited early:"
+                  tail -n 3 /tmp/tunnel_lhr.log 2>/dev/null || true
+                  break
+                fi
+                candidate=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' /tmp/tunnel_lhr.log 2>/dev/null | head -n 1 || true)
+                if [ -n "$candidate" ]; then
+                  for probe_delay in 0.4 0.8 1.2 1.8; do
+                    sleep "$probe_delay"
+                    if python3 /tmp/probe_wss_rfb.py "$candidate"; then
+                      TUNNEL_HOST="$candidate"
+                      TUNNEL_READY=1
+                      TUNNEL_KIND="lhr"
+                      echo "Backup HTTPS/WSS tunnel verified: $TUNNEL_HOST"
+                      return 0
+                    fi
+                  done
+                  break
+                fi
+                sleep 0.3
+              done
             done
 
             stop_pid_file /tmp/syed-lhr.pid
             return 1
           }
 
-          # Exhaust rock-solid Cloudflare tunnels across Rounds 1 & 2 (racing fresh pairs in parallel for fast failover); reserve localhost.run strictly as Round 3 last resort
-          for round in 1 2 3; do
-            if [ "$round" -eq 1 ]; then
-              try_cloudflare "http2" 1 || race_cloudflare_pair "http2" "auto" || true
-            elif [ "$round" -eq 2 ]; then
-              race_cloudflare_pair "http2" "quic" || true
-            else
-              try_cloudflare "http2" 0 || try_localhost_run || true
-            fi
-            if [ "$TUNNEL_READY" -eq 1 ]; then
-              break
-            fi
-            echo "Tunnel round $round failed, waiting 1s before retry..."
+          # Fast Cloudflare-first tunnel allocation (healthy morning path verifies in ~1s).
+          # If trycloudflare.com returns repeated HTTP 530 (Cloudflare edge DNS degradation), stop wasting ~45s
+          # spawning 6 tunnels and fail over cleanly to verified localhost.run HTTPS/WSS backup.
+          try_cloudflare "http2" 1 || race_cloudflare_pair "http2" "auto" || try_localhost_run || true
+          if [ "$TUNNEL_READY" -ne 1 ]; then
+            echo "First tunnel pass failed, retrying Cloudflare + backup once..."
             sleep 1
-          done
+            try_cloudflare "http2" 0 || try_localhost_run || true
+          fi
 
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
             echo "Failed to allocate verified live desktop tunnel."
