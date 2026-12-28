@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cloud-desktop:
-    name: Cloud Desktop (Loop ${{ matrix.loop }}/3)
+    name: Cloud Desktop (Loop ${{ matrix.loop }}/5)
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        loop: [1, 2, 3]
+        loop: [1, 2, 3, 4, 5]
 
     steps:
       - name: Checkout Workspace Assets
@@ -25,7 +25,7 @@ jobs:
         id: loopmeta
         env:
           LOOP_INDEX: ${{ matrix.loop }}
-          TOTAL_LOOPS: 3
+          TOTAL_LOOPS: 5
         run: |
           PREV_LOOP=$((LOOP_INDEX - 1))
           IS_LAST=0
@@ -114,6 +114,9 @@ jobs:
           WALL_DEST="$HOME/.vnc/wallpaper.png"
           SYS_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
           SYS_WALL_BLUE="/usr/share/backgrounds/xfce/syed-wallpaper-blue.png"
+          SYS_WALL_BLACK="/usr/share/backgrounds/xfce/syed-wallpaper-black.png"
+          SYS_WALL_YELLOW="/usr/share/backgrounds/xfce/syed-wallpaper-yellow.png"
+          SYS_WALL_GREEN="/usr/share/backgrounds/xfce/syed-wallpaper-green.png"
 
           if [ -f "$WALL_SRC" ]; then
             cp "$WALL_SRC" "$WALL_DEST"
@@ -151,9 +154,24 @@ jobs:
             sudo cp "$GITHUB_WORKSPACE/wallpaper-blue.png" "$SYS_WALL_BLUE" 2>/dev/null || true
             sudo chmod 644 "$SYS_WALL_BLUE" 2>/dev/null || true
           fi
-          # Remove all stock/duplicate XFCE backdrops so Desktop Settings shows ONLY 2 wallpapers (Red & Blue)
+          if [ -f "$GITHUB_WORKSPACE/wallpaper-black.png" ]; then
+            cp "$GITHUB_WORKSPACE/wallpaper-black.png" "$HOME/Pictures/Wallpapers/SYED-Black.png" 2>/dev/null || true
+            sudo cp "$GITHUB_WORKSPACE/wallpaper-black.png" "$SYS_WALL_BLACK" 2>/dev/null || true
+            sudo chmod 644 "$SYS_WALL_BLACK" 2>/dev/null || true
+          fi
+          if [ -f "$GITHUB_WORKSPACE/wallpaper-yellow.png" ]; then
+            cp "$GITHUB_WORKSPACE/wallpaper-yellow.png" "$HOME/Pictures/Wallpapers/SYED-Yellow.png" 2>/dev/null || true
+            sudo cp "$GITHUB_WORKSPACE/wallpaper-yellow.png" "$SYS_WALL_YELLOW" 2>/dev/null || true
+            sudo chmod 644 "$SYS_WALL_YELLOW" 2>/dev/null || true
+          fi
+          if [ -f "$GITHUB_WORKSPACE/wallpaper-green.png" ]; then
+            cp "$GITHUB_WORKSPACE/wallpaper-green.png" "$HOME/Pictures/Wallpapers/SYED-Green.png" 2>/dev/null || true
+            sudo cp "$GITHUB_WORKSPACE/wallpaper-green.png" "$SYS_WALL_GREEN" 2>/dev/null || true
+            sudo chmod 644 "$SYS_WALL_GREEN" 2>/dev/null || true
+          fi
+          # Remove all stock/duplicate XFCE backdrops so Desktop Settings shows ONLY the 5 SYED wallpapers (Red, Blue, Black, Yellow, Green)
           for stock in /usr/share/backgrounds/xfce/*; do
-            if { [ -e "$stock" ] || [ -L "$stock" ]; } && [ "$stock" != "$SYS_WALL" ] && [ "$stock" != "$SYS_WALL_BLUE" ]; then
+            if { [ -e "$stock" ] || [ -L "$stock" ]; } && [ "$stock" != "$SYS_WALL" ] && [ "$stock" != "$SYS_WALL_BLUE" ] && [ "$stock" != "$SYS_WALL_BLACK" ] && [ "$stock" != "$SYS_WALL_YELLOW" ] && [ "$stock" != "$SYS_WALL_GREEN" ]; then
               sudo rm -f "$stock" 2>/dev/null || true
             fi
           done
@@ -3318,7 +3336,7 @@ jobs:
             [ -e "$entry" ] || continue
             base=$(basename "$entry")
             case "$base" in
-              Desktop|Downloads|Documents|Pictures|Music|Videos|work|actions-runner|connection-details.json|wallpaper.png|wallpaper-blue.png|syed-loop-state*) ;;
+              Desktop|Downloads|Documents|Pictures|Music|Videos|work|actions-runner|connection-details.json|wallpaper.png|wallpaper-blue.png|wallpaper-black.png|wallpaper-yellow.png|wallpaper-green.png|syed-loop-state*) ;;
               *) ITEMS+=("$base") ;;
             esac
           done
@@ -3393,7 +3411,7 @@ jobs:
             [ -e "$entry" ] || continue
             base=$(basename "$entry")
             case "$base" in
-              Desktop|Downloads|Documents|Pictures|Music|Videos|work|actions-runner|connection-details.json|wallpaper.png|wallpaper-blue.png|syed-loop-state*) ;;
+              Desktop|Downloads|Documents|Pictures|Music|Videos|work|actions-runner|connection-details.json|wallpaper.png|wallpaper-blue.png|wallpaper-black.png|wallpaper-yellow.png|wallpaper-green.png|syed-loop-state*) ;;
               *) cp -a "$entry" "$HOME/" 2>/dev/null || true ;;
             esac
           done
@@ -3591,7 +3609,7 @@ jobs:
               async def tcp_to_ws():
                   try:
                       while True:
-                          chunk = await vnc_reader.read(131072)
+                          chunk = await vnc_reader.read(262144)
                           if not chunk:
                               break
                           if ws_writer.is_closing():
@@ -3798,8 +3816,8 @@ jobs:
 
           # Start smooth 30 FPS TigerVNC server with -BlacklistThreshold 0 -BlacklistTimeout 0 so localhost bridge probes & reconnects NEVER trigger TigerVNC IP lockouts!
           export USER="${USER:-$(whoami)}"
-          vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" || \
-            (vncserver -kill :1 2>/dev/null || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1; vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup")
+          vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 45 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" || \
+            (vncserver -kill :1 2>/dev/null || true; rm -f /tmp/.X1-lock /tmp/.X11-unix/X1; vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 45 -AlwaysShared -xstartup "$HOME/.vnc/xstartup")
 
           # Start unified pure-Python VNC+Audio WebSocket bridge on 127.0.0.1:6080 in parallel while XFCE/TigerVNC finish booting
           setsid nohup python3 "$HOME/.vnc/syed-ws-bridge.py" < /dev/null > /tmp/ws-bridge.log 2>&1 &
@@ -4224,17 +4242,17 @@ jobs:
           payload = {
               "viewerHost": sys.argv[1],
               "vncSecret": sys.argv[2],
-              "duration": "15 Hours",
+              "duration": "24 Hours",
               "loop": loop_num,
-              "totalLoops": 3,
-              "loopDurationHours": 5,
+              "totalLoops": 5,
+              "loopDurationHours": 4 if loop_num == 5 else 5,
               "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
           }
           with open("connection-details.json", "w", encoding="utf-8") as f:
               json.dump(payload, f)
           PYEOF
 
-          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/3)."
+          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/5)."
 
       - name: Publish Live Viewer Session
         if: steps.desktop.outcome == 'success'
@@ -4244,21 +4262,26 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Keep Live Desktop Active (5-Hour Loop, 15 Hours Total)
+      - name: Keep Live Desktop Active (4x5h + 1x4h Loops, 24 Hours Total)
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
-          TOTAL_LOOPS: 3
+          TOTAL_LOOPS: 5
         run: |
-          LOOP_SEC=18000
-          LOOP_HOURS=5
+          if [ "${LOOP_INDEX}" -eq 5 ]; then
+            LOOP_SEC=14400
+            LOOP_HOURS=4
+          else
+            LOOP_SEC=18000
+            LOOP_HOURS=5
+          fi
           END_TS=$(( $(date +%s) + LOOP_SEC ))
           LAST_BEAT=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
           SAVED_HOST=$(python3 -c 'import json; print(json.load(open("connection-details.json")).get("viewerHost",""))' 2>/dev/null || true)
           DEAD_TUNNEL_TICKS=0
-          echo "Starting Loop ${LOOP_INDEX}/3 (5 hours active)..."
+          echo "Starting Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours active)..."
 
           pid_alive() {
             local pf="$1"
@@ -4284,14 +4307,14 @@ jobs:
             NOW_TS=$(date +%s)
             if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
               LAST_BEAT=$NOW_TS
-              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/3 alive — $((END_TS - NOW_TS))s remaining"
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/5 alive — $((END_TS - NOW_TS))s remaining"
             fi
 
             # Heal TigerVNC if Xvnc ever exited unexpectedly
             if ! python3 -c "import socket; s=socket.create_connection(('127.0.0.1',5901),2); s.close()" 2>/dev/null; then
               vncserver -kill :1 2>/dev/null || true
               rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
-              vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 30 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" 2>/dev/null || true
+              vncserver :1 -localhost yes -SecurityTypes VncAuth -rfbauth "$HOME/.vnc/passwd" -BlacklistThreshold 0 -BlacklistTimeout 0 -geometry 1280x720 -depth 24 -dpi 96 -FrameRate 45 -AlwaysShared -xstartup "$HOME/.vnc/xstartup" 2>/dev/null || true
             fi
 
             # Heal unified VNC+Audio WebSocket bridge if it ever exited or stopped listening
@@ -4360,7 +4383,7 @@ jobs:
           stop_pid_file /tmp/syed-bridge.pid
           pulseaudio --kill 2>/dev/null || true
           vncserver -kill :1 2>/dev/null || true
-          echo "Loop ${LOOP_INDEX}/3 (5 hours) ended cleanly."
+          echo "Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours) ended cleanly."
           exit 0
 
       - name: Save Loop Data for Next Loop
