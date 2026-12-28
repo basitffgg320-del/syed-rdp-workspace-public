@@ -4051,6 +4051,7 @@ jobs:
                       "Connection: Upgrade\r\n"
                       f"Sec-WebSocket-Key: {key}\r\n"
                       "Sec-WebSocket-Version: 13\r\n"
+                      "tunnl-skip-browser-warning: 1\r\n"
                       "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n"
                   ).encode("ascii")
                   tls.sendall(req)
@@ -4340,14 +4341,51 @@ jobs:
             return 1
           }
 
+          try_tunnl_gg() {
+            rm -f /tmp/tunnel_tunnl.log
+            stop_pid_file /tmp/syed-tunnl.pid
+            setsid nohup ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 proxy.tunnl.gg < /dev/null > /tmp/tunnel_tunnl.log 2>&1 &
+            local tunnl_pid=$!
+            echo "$tunnl_pid" > /tmp/syed-tunnl.pid
+            disown 2>/dev/null || true
+
+            local candidate=""
+            for i in $(seq 1 30); do
+              if ! kill -0 "$tunnl_pid" 2>/dev/null; then
+                echo "tunnl.gg backup exited early:"
+                tail -n 3 /tmp/tunnel_tunnl.log 2>/dev/null || true
+                break
+              fi
+              candidate=$(tr -d '\r' < /tmp/tunnel_tunnl.log 2>/dev/null | sed -r 's/\x1b\[[0-9;]*[A-Za-z]//g' | grep -oE 'https://[a-z0-9][a-z0-9-]*\.tunnl\.gg' | sed 's|^https://||' | grep -vE '^(proxy|www|api|docs|status)\.' | head -n 1 || true)
+              if [ -n "$candidate" ]; then
+                for probe_delay in 0.3 0.7 1.2; do
+                  sleep "$probe_delay"
+                  if python3 /tmp/probe_wss_rfb.py "$candidate"; then
+                    TUNNEL_HOST="$candidate"
+                    TUNNEL_READY=1
+                    TUNNEL_KIND="tunnl"
+                    echo "tunnl.gg HTTPS/WSS tunnel verified: $TUNNEL_HOST"
+                    return 0
+                  fi
+                done
+                echo "tunnl.gg tunnel $candidate failed WSS RFB probe."
+                break
+              fi
+              sleep 0.3
+            done
+
+            stop_pid_file /tmp/syed-tunnl.pid
+            return 1
+          }
+
           # Fast Cloudflare-first tunnel allocation (healthy morning path verifies in ~1s).
           # If trycloudflare.com returns repeated HTTP 530 (Cloudflare edge DNS degradation), stop wasting ~45s
-          # spawning 6 tunnels and fail over cleanly to verified localhost.run HTTPS/WSS backup.
-          try_cloudflare "http2" 1 || race_cloudflare_pair "http2" "auto" || try_localhost_run || true
+          # spawning 6 tunnels and fail over to fast tunnl.gg (24h, 5 GB/day, WS-native), with localhost.run last resort.
+          try_cloudflare "http2" 1 || race_cloudflare_pair "http2" "auto" || try_tunnl_gg || try_localhost_run || true
           if [ "$TUNNEL_READY" -ne 1 ]; then
-            echo "First tunnel pass failed, retrying Cloudflare + backup once..."
+            echo "First tunnel pass failed, retrying Cloudflare + backups once..."
             sleep 1
-            try_cloudflare "http2" 0 || try_localhost_run || true
+            try_cloudflare "http2" 0 || try_tunnl_gg || try_localhost_run || true
           fi
 
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
@@ -4459,6 +4497,13 @@ jobs:
                 disown 2>/dev/null || true
               fi
             fi
+            if [ "$TUNNEL_KIND" = "tunnl" ] && ! pid_alive /tmp/syed-tunnl.pid; then
+              TUNNEL_PROC_DEAD=1
+              echo "[$(date -u +%H:%M:%S)] tunnl.gg tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
+              setsid nohup ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 proxy.tunnl.gg < /dev/null > /tmp/tunnel_tunnl.log 2>&1 &
+              echo $! > /tmp/syed-tunnl.pid
+              disown 2>/dev/null || true
+            fi
             if [ "$TUNNEL_KIND" = "lhr" ] && ! pid_alive /tmp/syed-lhr.pid; then
               TUNNEL_PROC_DEAD=1
               echo "[$(date -u +%H:%M:%S)] Backup tunnel exited — restarting automatically inside Loop ${LOOP_INDEX}..."
@@ -4501,6 +4546,7 @@ jobs:
 
           # Cleanly stop only our tracked PIDs at the end of this 5-hour loop (never kill runner shell!)
           stop_pid_file /tmp/syed-cf.pid
+          stop_pid_file /tmp/syed-tunnl.pid
           stop_pid_file /tmp/syed-lhr.pid
           stop_pid_file /tmp/syed-bridge.pid
           pulseaudio --kill 2>/dev/null || true
