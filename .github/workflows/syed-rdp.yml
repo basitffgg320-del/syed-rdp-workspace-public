@@ -109,12 +109,13 @@ jobs:
           printf "%s\n" "$VNC_SECRET" | vncpasswd -f > "$HOME/.vnc/passwd"
           chmod 600 "$HOME/.vnc/passwd"
 
-          # User's exact attached RED SYED Desktop PNG wallpaper (same-to-same setup as Blue) + keep BLUE saved inside
-          WALL_SRC="$GITHUB_WORKSPACE/wallpaper.png"
+          # Default session wallpaper = BLACK SYED Desktop (all 5 centered wallpapers available inside)
+          WALL_SRC="$GITHUB_WORKSPACE/wallpaper-black.png"
+          [ -f "$WALL_SRC" ] || WALL_SRC="$GITHUB_WORKSPACE/wallpaper.png"
           WALL_DEST="$HOME/.vnc/wallpaper.png"
           SYS_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
+          SYS_WALL_RED="/usr/share/backgrounds/xfce/syed-wallpaper-red.png"
           SYS_WALL_BLUE="/usr/share/backgrounds/xfce/syed-wallpaper-blue.png"
-          SYS_WALL_BLACK="/usr/share/backgrounds/xfce/syed-wallpaper-black.png"
           SYS_WALL_YELLOW="/usr/share/backgrounds/xfce/syed-wallpaper-yellow.png"
           SYS_WALL_GREEN="/usr/share/backgrounds/xfce/syed-wallpaper-green.png"
 
@@ -127,10 +128,8 @@ jobs:
           rows = []
           for y in range(h):
               t = 1.0 - (y / float(h - 1))
-              r = int(42 + 120 * t)
-              g = int(4 + 14 * t)
-              b = int(6 + 16 * t)
-              rows.append(b"\x00" + bytes((r, g, b)) * w)
+              v = int(8 + 26 * t)
+              rows.append(b"\x00" + bytes((v, v, v)) * w)
           raw = b"".join(rows)
           def chunk(tag, data):
               return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
@@ -141,23 +140,23 @@ jobs:
           PYWALL
           fi
 
-          # Save both wallpapers into ~/Pictures/Wallpapers so user can easily switch from inside desktop
+          # Save all 5 centered wallpapers into ~/Pictures/Wallpapers so user can easily switch from inside desktop
           mkdir -p "$HOME/Pictures/Wallpapers"
-          cp "$WALL_DEST" "$HOME/Pictures/Wallpapers/SYED-Red-Default.png" 2>/dev/null || true
+          cp "$WALL_DEST" "$HOME/Pictures/Wallpapers/SYED-Black-Default.png" 2>/dev/null || true
 
-          # Install default RED wallpaper system-wide & preserve BLUE wallpaper separately
+          # Install default BLACK wallpaper system-wide & preserve the other 4 wallpapers separately
           sudo mkdir -p /usr/share/backgrounds/xfce
           sudo cp "$WALL_DEST" "$SYS_WALL"
           sudo chmod 644 "$SYS_WALL"
+          if [ -f "$GITHUB_WORKSPACE/wallpaper.png" ]; then
+            cp "$GITHUB_WORKSPACE/wallpaper.png" "$HOME/Pictures/Wallpapers/SYED-Red.png" 2>/dev/null || true
+            sudo cp "$GITHUB_WORKSPACE/wallpaper.png" "$SYS_WALL_RED" 2>/dev/null || true
+            sudo chmod 644 "$SYS_WALL_RED" 2>/dev/null || true
+          fi
           if [ -f "$GITHUB_WORKSPACE/wallpaper-blue.png" ]; then
             cp "$GITHUB_WORKSPACE/wallpaper-blue.png" "$HOME/Pictures/Wallpapers/SYED-Blue.png" 2>/dev/null || true
             sudo cp "$GITHUB_WORKSPACE/wallpaper-blue.png" "$SYS_WALL_BLUE" 2>/dev/null || true
             sudo chmod 644 "$SYS_WALL_BLUE" 2>/dev/null || true
-          fi
-          if [ -f "$GITHUB_WORKSPACE/wallpaper-black.png" ]; then
-            cp "$GITHUB_WORKSPACE/wallpaper-black.png" "$HOME/Pictures/Wallpapers/SYED-Black.png" 2>/dev/null || true
-            sudo cp "$GITHUB_WORKSPACE/wallpaper-black.png" "$SYS_WALL_BLACK" 2>/dev/null || true
-            sudo chmod 644 "$SYS_WALL_BLACK" 2>/dev/null || true
           fi
           if [ -f "$GITHUB_WORKSPACE/wallpaper-yellow.png" ]; then
             cp "$GITHUB_WORKSPACE/wallpaper-yellow.png" "$HOME/Pictures/Wallpapers/SYED-Yellow.png" 2>/dev/null || true
@@ -169,9 +168,9 @@ jobs:
             sudo cp "$GITHUB_WORKSPACE/wallpaper-green.png" "$SYS_WALL_GREEN" 2>/dev/null || true
             sudo chmod 644 "$SYS_WALL_GREEN" 2>/dev/null || true
           fi
-          # Remove all stock/duplicate XFCE backdrops so Desktop Settings shows ONLY the 5 SYED wallpapers (Red, Blue, Black, Yellow, Green)
+          # Remove all stock/duplicate XFCE backdrops so Desktop Settings shows ONLY the 5 SYED wallpapers (Black Default, Red, Blue, Yellow, Green)
           for stock in /usr/share/backgrounds/xfce/*; do
-            if { [ -e "$stock" ] || [ -L "$stock" ]; } && [ "$stock" != "$SYS_WALL" ] && [ "$stock" != "$SYS_WALL_BLUE" ] && [ "$stock" != "$SYS_WALL_BLACK" ] && [ "$stock" != "$SYS_WALL_YELLOW" ] && [ "$stock" != "$SYS_WALL_GREEN" ]; then
+            if { [ -e "$stock" ] || [ -L "$stock" ]; } && [ "$stock" != "$SYS_WALL" ] && [ "$stock" != "$SYS_WALL_RED" ] && [ "$stock" != "$SYS_WALL_BLUE" ] && [ "$stock" != "$SYS_WALL_YELLOW" ] && [ "$stock" != "$SYS_WALL_GREEN" ]; then
               sudo rm -f "$stock" 2>/dev/null || true
             fi
           done
@@ -1668,28 +1667,11 @@ jobs:
           get_screen_res() {
             xrandr --display "$DISPLAY" 2>/dev/null | awk '/current /{for(i=1;i<=NF;i++) if($i=="current"){gsub(/,/,"",$(i+3)); print $(i+1) "x" $(i+3); exit}}'
           }
-          snap_desktop_to_res() {
+          snap_panel_pos() {
             local scr_w="$1"
             local scr_h="$2"
-            ensure_dbus
-            xsetroot -solid "#062A26" 2>/dev/null || true
-            feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
-            if [ -n "$scr_w" ] && [ -n "$scr_h" ] && [ ! -f "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" ]; then
-              if [ -f /tmp/syed-icons-ordered.done ]; then
-                _LATEST_RC=$(ls -1t "$HOME/.config/xfce4/desktop/icons.screen"*.rc 2>/dev/null | head -n 1 || true)
-                if [ -n "$_LATEST_RC" ] && [ -s "$_LATEST_RC" ]; then
-                  cp -f "$_LATEST_RC" "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" 2>/dev/null || true
-                else
-                  write_desktop_icon_order "${scr_w}x${scr_h}"
-                fi
-              else
-                write_desktop_icon_order "${scr_w}x${scr_h}"
-              fi
-            fi
-            xfdesktop --reload 2>/dev/null || true
             if [ -n "$scr_h" ] && [ "$scr_h" -gt 200 ] 2>/dev/null && pgrep -x xfce4-panel >/dev/null 2>&1; then
               xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s false 2>/dev/null || true
-              # Always write exact scr_h so xfconf emits a fresh property-changed event every height change
               xfconf-query -c xfce4-panel -p /panels/panel-1/position -n -t string -s "p=8;x=0;y=${scr_h}" 2>/dev/null || true
               xfconf-query -c xfce4-panel -p /panels/panel-1/length -n -t uint -s 100 2>/dev/null || true
               xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s true 2>/dev/null || true
@@ -1703,6 +1685,27 @@ jobs:
               fi
             fi
           }
+          snap_desktop_to_res() {
+            local scr_w="$1"
+            local scr_h="$2"
+            ensure_dbus
+            xsetroot -solid "#000000" 2>/dev/null || true
+            if [ -n "$scr_w" ] && [ -n "$scr_h" ] && [ ! -f "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" ]; then
+              if [ -f /tmp/syed-icons-ordered.done ]; then
+                _LATEST_RC=$(ls -1t "$HOME/.config/xfce4/desktop/icons.screen"*.rc 2>/dev/null | head -n 1 || true)
+                if [ -n "$_LATEST_RC" ] && [ -s "$_LATEST_RC" ]; then
+                  cp -f "$_LATEST_RC" "$HOME/.config/xfce4/desktop/icons.screen0-${scr_w}x${scr_h}.rc" 2>/dev/null || true
+                else
+                  write_desktop_icon_order "${scr_w}x${scr_h}"
+                fi
+              else
+                write_desktop_icon_order "${scr_w}x${scr_h}"
+              fi
+            fi
+            # Single clean reload avoids flooding mobile connections with 6 full-screen wallpaper redraws!
+            xfdesktop --reload 2>/dev/null || true
+            snap_panel_pos "$scr_w" "$scr_h"
+          }
           LAST_RES=$(get_screen_res)
           TICK=0
           while true; do
@@ -1715,12 +1718,10 @@ jobs:
                 SCR_W=$(printf "%s" "$CUR_RES" | cut -dx -f1)
                 SCR_H=$(printf "%s" "$CUR_RES" | cut -dx -f2)
                 snap_desktop_to_res "$SCR_W" "$SCR_H"
-                # Follow-up repaints after RandR settles so wallpaper & bottom taskbar fill 100% height immediately
+                # One lightweight taskbar-only snap after RandR settles (zero extra wallpaper redraw!)
                 (
-                  sleep 0.25
-                  snap_desktop_to_res "$SCR_W" "$SCR_H"
-                  sleep 0.45
-                  snap_desktop_to_res "$SCR_W" "$SCR_H"
+                  sleep 0.16
+                  snap_panel_pos "$SCR_W" "$SCR_H"
                 ) >/dev/null 2>&1 &
               fi
               TICK=$((TICK + 1))
@@ -3615,7 +3616,7 @@ jobs:
                           if ws_writer.is_closing():
                               break
                           ws_writer.write(make_ws_frame(0x2, chunk))
-                          await asyncio.wait_for(ws_writer.drain(), timeout=15.0)
+                          await asyncio.wait_for(ws_writer.drain(), timeout=45.0)
                   except Exception:
                       pass
 
@@ -3637,7 +3638,7 @@ jobs:
                               continue
                           if opcode in (0x0, 0x1, 0x2) and payload:
                               vnc_writer.write(payload)
-                              await asyncio.wait_for(vnc_writer.drain(), timeout=15.0)
+                              await asyncio.wait_for(vnc_writer.drain(), timeout=45.0)
                   except Exception:
                       pass
 
@@ -4391,6 +4392,7 @@ jobs:
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
             echo "Failed to allocate verified live desktop tunnel."
             cat /tmp/tunnel.log 2>/dev/null || true
+            cat /tmp/tunnel_tunnl.log 2>/dev/null || true
             cat /tmp/tunnel_lhr.log 2>/dev/null || true
             exit 1
           fi
