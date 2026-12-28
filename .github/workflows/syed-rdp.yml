@@ -3946,30 +3946,48 @@ jobs:
           host = sys.argv[1].strip()
 
           def resolve_ipv4_candidates(hostname: str):
+              from concurrent.futures import ThreadPoolExecutor, as_completed
               ips = []
               seen = set()
               qname = urllib.parse.quote(hostname)
-              for doh_url in (
+
+              def query_doh(doh_url: str):
+                  found = []
+                  req = urllib.request.Request(
+                      doh_url,
+                      headers={"Accept": "application/dns-json", "User-Agent": "syed-rdp-probe/1.0"},
+                  )
+                  with urllib.request.urlopen(req, timeout=2.0) as resp:
+                      data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                  for ans in data.get("Answer") or []:
+                      if ans.get("type") == 1:
+                          ip = str(ans.get("data") or "").strip()
+                          if ip:
+                              found.append(ip)
+                  return found
+
+              urls = (
                   f"https://1.1.1.1/dns-query?name={qname}&type=A",
                   f"https://dns.google/resolve?name={qname}&type=A",
-              ):
-                  try:
-                      req = urllib.request.Request(
-                          doh_url,
-                          headers={"Accept": "application/dns-json", "User-Agent": "syed-rdp-probe/1.0"},
-                      )
-                      with urllib.request.urlopen(req, timeout=2) as resp:
-                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                      for ans in data.get("Answer") or []:
-                          if ans.get("type") == 1:
-                              ip = str(ans.get("data") or "").strip()
-                              if ip and ip not in seen:
+              )
+              ex = ThreadPoolExecutor(max_workers=2)
+              try:
+                  futs = [ex.submit(query_doh, u) for u in urls]
+                  for f in as_completed(futs, timeout=2.2):
+                      try:
+                          for ip in f.result():
+                              if ip not in seen:
                                   seen.add(ip)
                                   ips.append(ip)
-                      if ips:
-                          return ips
-                  except Exception:
-                      pass
+                          if ips:
+                              return ips
+                      except Exception:
+                          pass
+              except Exception:
+                  pass
+              finally:
+                  ex.shutdown(wait=False, cancel_futures=True)
+
               try:
                   for info in socket.getaddrinfo(hostname, 443, socket.AF_INET, socket.SOCK_STREAM):
                       ip = info[4][0]
@@ -4012,10 +4030,10 @@ jobs:
 
           def probe_ip(ip: str):
               ctx = ssl.create_default_context()
-              raw = socket.create_connection((ip, 443), timeout=2.5)
+              raw = socket.create_connection((ip, 443), timeout=2.0)
               tls = ctx.wrap_socket(raw, server_hostname=host)
               try:
-                  tls.settimeout(2.5)
+                  tls.settimeout(2.0)
                   key = base64.b64encode(os.urandom(16)).decode("ascii")
                   req = (
                       "GET / HTTP/1.1\r\n"
@@ -4075,7 +4093,7 @@ jobs:
               sys.exit(1)
 
           import time as _t
-          _deadline = _t.monotonic() + 6.5
+          _deadline = _t.monotonic() + 5.0
           last_exc = None
           for ip in ips[:2]:
               if _t.monotonic() >= _deadline:
@@ -4140,7 +4158,7 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 32); do
+            for i in $(seq 1 28); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
@@ -4153,7 +4171,7 @@ jobs:
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
                 local probe_start
                 probe_start=$(date +%s)
-                for probe_delay in 0.2 0.5 0.8; do
+                for probe_delay in 0.15 0.4 0.8 1.2; do
                   sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -4162,17 +4180,94 @@ jobs:
                     echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
                   fi
-                  if [ $(( $(date +%s) - probe_start )) -ge 9 ]; then
+                  if [ $(( $(date +%s) - probe_start )) -ge 8 ]; then
                     break
                   fi
                 done
                 echo "Cloudflare ($proto) tunnel $candidate failed WSS RFB probe, rotating..."
                 break
               fi
-              sleep 0.25
+              sleep 0.2
             done
 
             stop_pid_file /tmp/syed-cf.pid
+            return 1
+          }
+
+          race_cloudflare_pair() {
+            ensure_cloudflared_bin || return 1
+            local proto_a="$1"
+            local proto_b="$2"
+            local log_a="/tmp/tunnel-race-a.log"
+            local log_b="/tmp/tunnel-race-b.log"
+            local pf_a="/tmp/syed-cf-a.pid"
+            local pf_b="/tmp/syed-cf-b.pid"
+            rm -f "$log_a" "$log_b"
+            stop_pid_file "$pf_a"
+            stop_pid_file "$pf_b"
+            stop_pid_file /tmp/syed-cf.pid
+
+            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto_a" < /dev/null > "$log_a" 2>&1 &
+            local pid_a=$!
+            echo "$pid_a" > "$pf_a"
+            disown 2>/dev/null || true
+
+            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto_b" < /dev/null > "$log_b" 2>&1 &
+            local pid_b=$!
+            echo "$pid_b" > "$pf_b"
+            disown 2>/dev/null || true
+
+            local failed_a=0 failed_b=0
+            local race_start
+            race_start=$(date +%s)
+            for i in $(seq 1 40); do
+              if [ $(( $(date +%s) - race_start )) -ge 16 ]; then
+                break
+              fi
+              local alive_any=0
+              for slot in a b; do
+                local pid log pf proto failed
+                if [ "$slot" = "a" ]; then
+                  pid="$pid_a"; log="$log_a"; pf="$pf_a"; proto="$proto_a"; failed="$failed_a"
+                else
+                  pid="$pid_b"; log="$log_b"; pf="$pf_b"; proto="$proto_b"; failed="$failed_b"
+                fi
+                [ "$failed" -eq 1 ] && continue
+                if ! kill -0 "$pid" 2>/dev/null; then
+                  if [ "$slot" = "a" ]; then failed_a=1; else failed_b=1; fi
+                  continue
+                fi
+                alive_any=1
+                local cand
+                cand=$(grep -oE 'https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com' "$log" 2>/dev/null | sed 's|^https://||' | grep -vE '^(api|www|update|metrics|dash|developers)\.' | grep -E '^[a-z0-9][a-z0-9-]{6,}\.trycloudflare\.com$' | head -n 1 || true)
+                if [ -n "$cand" ] && grep -q "Registered tunnel connection" "$log" 2>/dev/null; then
+                  if python3 /tmp/probe_wss_rfb.py "$cand"; then
+                    if [ "$slot" = "a" ]; then
+                      stop_pid_file "$pf_b"
+                      rm -f "$log_b"
+                    else
+                      stop_pid_file "$pf_a"
+                      rm -f "$log_a"
+                    fi
+                    echo "$pid" > /tmp/syed-cf.pid
+                    rm -f "$pf_a" "$pf_b"
+                    cp -f "$log" /tmp/tunnel.log 2>/dev/null || true
+                    rm -f "$log"
+                    TUNNEL_HOST="$cand"
+                    TUNNEL_READY=1
+                    TUNNEL_KIND="cloudflared"
+                    echo "Cloudflare parallel tunnel verified ($proto): $TUNNEL_HOST"
+                    return 0
+                  fi
+                fi
+              done
+              [ "$alive_any" -eq 0 ] && break
+              sleep 0.25
+            done
+
+            stop_pid_file "$pf_a"
+            stop_pid_file "$pf_b"
+            rm -f "$log_a" "$log_b"
             return 1
           }
 
@@ -4212,20 +4307,20 @@ jobs:
             return 1
           }
 
-          # Exhaust rock-solid Cloudflare tunnels across Rounds 1 & 2; reserve localhost.run strictly as Round 3 last resort
+          # Exhaust rock-solid Cloudflare tunnels across Rounds 1 & 2 (racing fresh pairs in parallel for fast failover); reserve localhost.run strictly as Round 3 last resort
           for round in 1 2 3; do
             if [ "$round" -eq 1 ]; then
-              try_cloudflare "http2" 1 || try_cloudflare "http2" 0 || try_cloudflare "auto" 0 || true
+              try_cloudflare "http2" 1 || race_cloudflare_pair "http2" "auto" || true
             elif [ "$round" -eq 2 ]; then
-              try_cloudflare "http2" 0 || try_cloudflare "quic" 0 || try_cloudflare "auto" 0 || true
+              race_cloudflare_pair "http2" "quic" || true
             else
               try_cloudflare "http2" 0 || try_localhost_run || true
             fi
             if [ "$TUNNEL_READY" -eq 1 ]; then
               break
             fi
-            echo "Tunnel round $round failed, waiting 2s before retry..."
-            sleep 2
+            echo "Tunnel round $round failed, waiting 1s before retry..."
+            sleep 1
           done
 
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
