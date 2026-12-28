@@ -4158,7 +4158,7 @@ jobs:
 
             local candidate=""
             local registered=0
-            for i in $(seq 1 28); do
+            for i in $(seq 1 20); do
               if ! kill -0 "$cf_pid" 2>/dev/null; then
                 echo "Cloudflare ($proto) exited early:"
                 tail -n 3 /tmp/tunnel.log 2>/dev/null || true
@@ -4171,7 +4171,7 @@ jobs:
               if [ -n "$candidate" ] && [ "$registered" -eq 1 ]; then
                 local probe_start
                 probe_start=$(date +%s)
-                for probe_delay in 0.15 0.4 0.8 1.2; do
+                for probe_delay in 0.15 0.4 0.7; do
                   sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -4180,7 +4180,7 @@ jobs:
                     echo "Cloudflare tunnel verified ($proto): $TUNNEL_HOST"
                     return 0
                   fi
-                  if [ $(( $(date +%s) - probe_start )) -ge 8 ]; then
+                  if [ $(( $(date +%s) - probe_start )) -ge 5 ]; then
                     break
                   fi
                 done
@@ -4194,50 +4194,59 @@ jobs:
             return 1
           }
 
-          race_cloudflare_pair() {
+          race_cloudflare_with_backup() {
             ensure_cloudflared_bin || return 1
-            local proto_a="$1"
-            local proto_b="$2"
             local log_a="/tmp/tunnel-race-a.log"
             local log_b="/tmp/tunnel-race-b.log"
+            local log_l="/tmp/tunnel_lhr.log"
             local pf_a="/tmp/syed-cf-a.pid"
             local pf_b="/tmp/syed-cf-b.pid"
-            rm -f "$log_a" "$log_b"
+            local pf_l="/tmp/syed-lhr.pid"
+            rm -f "$log_a" "$log_b" "$log_l"
             stop_pid_file "$pf_a"
             stop_pid_file "$pf_b"
+            stop_pid_file "$pf_l"
             stop_pid_file /tmp/syed-cf.pid
 
-            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto_a" < /dev/null > "$log_a" 2>&1 &
+            # Race Cloudflare HTTP/2 + QUIC AND warm localhost.run in parallel so Cloudflare wins when healthy,
+            # while blocked/slow Cloudflare runners switch in ~0s instead of stalling 59s!
+            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol http2 < /dev/null > "$log_a" 2>&1 &
             local pid_a=$!
             echo "$pid_a" > "$pf_a"
             disown 2>/dev/null || true
 
-            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol "$proto_b" < /dev/null > "$log_b" 2>&1 &
+            setsid nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate --edge-ip-version 4 --protocol quic < /dev/null > "$log_b" 2>&1 &
             local pid_b=$!
             echo "$pid_b" > "$pf_b"
+            disown 2>/dev/null || true
+
+            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > "$log_l" 2>&1 &
+            local pid_l=$!
+            echo "$pid_l" > "$pf_l"
             disown 2>/dev/null || true
 
             local failed_a=0 failed_b=0
             local race_start
             race_start=$(date +%s)
             for i in $(seq 1 40); do
-              if [ $(( $(date +%s) - race_start )) -ge 16 ]; then
+              local elapsed=$(( $(date +%s) - race_start ))
+              if [ "$elapsed" -ge 10 ]; then
                 break
               fi
-              local alive_any=0
+              local cf_alive=0
               for slot in a b; do
                 local pid log pf proto failed
                 if [ "$slot" = "a" ]; then
-                  pid="$pid_a"; log="$log_a"; pf="$pf_a"; proto="$proto_a"; failed="$failed_a"
+                  pid="$pid_a"; log="$log_a"; pf="$pf_a"; proto="http2"; failed="$failed_a"
                 else
-                  pid="$pid_b"; log="$log_b"; pf="$pf_b"; proto="$proto_b"; failed="$failed_b"
+                  pid="$pid_b"; log="$log_b"; pf="$pf_b"; proto="quic"; failed="$failed_b"
                 fi
                 [ "$failed" -eq 1 ] && continue
                 if ! kill -0 "$pid" 2>/dev/null; then
                   if [ "$slot" = "a" ]; then failed_a=1; else failed_b=1; fi
                   continue
                 fi
-                alive_any=1
+                cf_alive=1
                 local cand
                 cand=$(grep -oE 'https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com' "$log" 2>/dev/null | sed 's|^https://||' | grep -vE '^(api|www|update|metrics|dash|developers)\.' | grep -E '^[a-z0-9][a-z0-9-]{6,}\.trycloudflare\.com$' | head -n 1 || true)
                 if [ -n "$cand" ] && grep -q "Registered tunnel connection" "$log" 2>/dev/null; then
@@ -4249,6 +4258,8 @@ jobs:
                       stop_pid_file "$pf_a"
                       rm -f "$log_a"
                     fi
+                    stop_pid_file "$pf_l"
+                    rm -f "$log_l"
                     echo "$pid" > /tmp/syed-cf.pid
                     rm -f "$pf_a" "$pf_b"
                     cp -f "$log" /tmp/tunnel.log 2>/dev/null || true
@@ -4261,26 +4272,47 @@ jobs:
                   fi
                 fi
               done
-              [ "$alive_any" -eq 0 ] && break
+              [ "$cf_alive" -eq 0 ] && break
               sleep 0.25
             done
 
+            # Cloudflare did not verify within 10s — stop it and promote the already-warm localhost.run backup immediately!
             stop_pid_file "$pf_a"
             stop_pid_file "$pf_b"
             rm -f "$log_a" "$log_b"
+
+            local lhr_cand=""
+            for i in $(seq 1 18); do
+              if ! kill -0 "$pid_l" 2>/dev/null; then
+                break
+              fi
+              lhr_cand=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' "$log_l" 2>/dev/null | head -n 1 || true)
+              if [ -n "$lhr_cand" ]; then
+                if python3 /tmp/probe_wss_rfb.py "$lhr_cand"; then
+                  TUNNEL_HOST="$lhr_cand"
+                  TUNNEL_READY=1
+                  TUNNEL_KIND="lhr"
+                  echo "Backup HTTPS/WSS tunnel verified: $TUNNEL_HOST"
+                  return 0
+                fi
+              fi
+              sleep 0.25
+            done
+
+            stop_pid_file "$pf_l"
             return 1
           }
 
           try_localhost_run() {
             rm -f /tmp/tunnel_lhr.log
             stop_pid_file /tmp/syed-lhr.pid
-            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
+            setsid nohup ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -R 80:127.0.0.1:6080 nokey@localhost.run < /dev/null > /tmp/tunnel_lhr.log 2>&1 &
             local lhr_pid=$!
             echo "$lhr_pid" > /tmp/syed-lhr.pid
             disown 2>/dev/null || true
 
             local candidate=""
-            for i in $(seq 1 30); do
+            for i in $(seq 1 20); do
               if ! kill -0 "$lhr_pid" 2>/dev/null; then
                 echo "Backup tunnel exited early:"
                 tail -n 3 /tmp/tunnel_lhr.log 2>/dev/null || true
@@ -4288,7 +4320,7 @@ jobs:
               fi
               candidate=$(grep -oE '[a-z0-9][a-z0-9.-]*\.lhr\.life' /tmp/tunnel_lhr.log 2>/dev/null | head -n 1 || true)
               if [ -n "$candidate" ]; then
-                for probe_delay in 0.3 0.6 0.8 1; do
+                for probe_delay in 0.25 0.5 0.8; do
                   sleep "$probe_delay"
                   if python3 /tmp/probe_wss_rfb.py "$candidate"; then
                     TUNNEL_HOST="$candidate"
@@ -4300,28 +4332,16 @@ jobs:
                 done
                 break
               fi
-              sleep 0.3
+              sleep 0.25
             done
 
             stop_pid_file /tmp/syed-lhr.pid
             return 1
           }
 
-          # Exhaust rock-solid Cloudflare tunnels across Rounds 1 & 2 (racing fresh pairs in parallel for fast failover); reserve localhost.run strictly as Round 3 last resort
-          for round in 1 2 3; do
-            if [ "$round" -eq 1 ]; then
-              try_cloudflare "http2" 1 || race_cloudflare_pair "http2" "auto" || true
-            elif [ "$round" -eq 2 ]; then
-              race_cloudflare_pair "http2" "quic" || true
-            else
-              try_cloudflare "http2" 0 || try_localhost_run || true
-            fi
-            if [ "$TUNNEL_READY" -eq 1 ]; then
-              break
-            fi
-            echo "Tunnel round $round failed, waiting 1s before retry..."
-            sleep 1
-          done
+          # Fast path: reuse pre-warmed Cloudflare HTTP/2 (~6-9s total).
+          # Fallback: race fresh Cloudflare HTTP/2 + QUIC alongside warm localhost.run (never stalls 59s!).
+          try_cloudflare "http2" 1 || race_cloudflare_with_backup || try_cloudflare "auto" 0 || try_localhost_run || true
 
           if [ -z "$TUNNEL_HOST" ] || [ "$TUNNEL_READY" -ne 1 ]; then
             echo "Failed to allocate verified live desktop tunnel."
