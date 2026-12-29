@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cloud-desktop:
-    name: Cloud Desktop (Loop ${{ matrix.loop }}/5)
+    name: Cloud Desktop (Loop ${{ matrix.loop }}/6)
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        loop: [1, 2, 3, 4, 5]
+        loop: [1, 2, 3, 4, 5, 6]
 
     steps:
       - name: Checkout Workspace Assets
@@ -25,7 +25,7 @@ jobs:
         id: loopmeta
         env:
           LOOP_INDEX: ${{ matrix.loop }}
-          TOTAL_LOOPS: 5
+          TOTAL_LOOPS: 6
         run: |
           PREV_LOOP=$((LOOP_INDEX - 1))
           IS_LAST=0
@@ -92,6 +92,7 @@ jobs:
         id: desktop
         env:
           LOOP_INDEX: ${{ matrix.loop }}
+          RUNNER_TEMP: ${{ runner.temp }}
         run: |
           # Pre-warm Cloudflare HTTP/2 tunnel in parallel while desktop, audio & bridge start
           rm -f /tmp/tunnel.log /tmp/syed-cf.pid
@@ -3307,13 +3308,20 @@ jobs:
           # 4. Gracefully close browsers with SIGTERM so SQLite History/Cookies/Logins/Sessions flush cleanly
           pkill -TERM -f "/opt/google/chrome/chrome" 2>/dev/null || pkill -TERM -x chrome 2>/dev/null || true
           pkill -TERM -f "microsoft-edge" 2>/dev/null || pkill -TERM -x msedge 2>/dev/null || true
-          pkill -TERM -x firefox 2>/dev/null || true
-          for _w in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if ! pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1 && ! pgrep -x msedge >/dev/null 2>&1 && ! pgrep -x firefox >/dev/null 2>&1; then
+          pkill -TERM -x firefox 2>/dev/null || pkill -TERM -x firefox-bin 2>/dev/null || pkill -TERM -f "/snap/firefox/" 2>/dev/null || true
+          pkill -TERM -f "chromium" 2>/dev/null || pkill -TERM -x brave 2>/dev/null || true
+          for _w in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            if ! pgrep -f "/opt/google/chrome/chrome" >/dev/null 2>&1 && \
+               ! pgrep -x msedge >/dev/null 2>&1 && \
+               ! pgrep -x firefox >/dev/null 2>&1 && \
+               ! pgrep -x firefox-bin >/dev/null 2>&1 && \
+               ! pgrep -f "/snap/firefox/" >/dev/null 2>&1 && \
+               ! pgrep -f "chromium" >/dev/null 2>&1; then
               break
             fi
             sleep 1
           done
+          sync
 
           # 4b. Flush xfdesktop cleanly so recently moved desktop icon positions (row/col) write to disk before archiving
           if pgrep -x xfdesktop >/dev/null 2>&1; then
@@ -3323,11 +3331,12 @@ jobs:
               sleep 0.2
             done
           fi
+          sync
 
           # 5. Collect exact user-owned paths relative to $HOME (skip volatile caches/locks/system files)
           # Includes .config/xfce4/desktop so moved desktop icons stay in their exact x/y spots on next loop!
           ITEMS=()
-          for d in Desktop Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .config/google-chrome .config/microsoft-edge .mozilla/firefox .config/xfce4/desktop .config/gtk-3.0 .syed-loop-meta; do
+          for d in Desktop Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .local/share/applications .local/share/xfce4 .config/google-chrome .config/microsoft-edge .config/chromium .config/BraveSoftware .config/opera .config/vivaldi .config/Code .config/xfce4/desktop .config/gtk-3.0 .config/Thunar .mozilla/firefox .syed-loop-meta; do
             [ -e "$HOME/$d" ] && ITEMS+=("$d")
           done
           # Include any extra user-created top-level files/folders in $HOME
@@ -3341,8 +3350,10 @@ jobs:
           done
 
           [ "${#ITEMS[@]}" -gt 0 ] || exit 0
-          rm -f "$OUT_TAR"
+          rm -f "$OUT_TAR" /tmp/syed-save-tar.err
           tar -C "$HOME" \
+            --ignore-failed-read \
+            --warning=no-file-changed \
             --exclude='*/Cache' --exclude='*/Cache/*' \
             --exclude='*/Code Cache' --exclude='*/Code Cache/*' \
             --exclude='*/GPUCache' --exclude='*/GPUCache/*' \
@@ -3360,14 +3371,17 @@ jobs:
             --exclude='*/startupCache' --exclude='*/startupCache/*' \
             --exclude='*/thumbnails' --exclude='*/thumbnails/*' \
             --exclude='*/.parentlock' --exclude='*/lock' \
-            -cf - "${ITEMS[@]}" 2>/dev/null | gzip -1 > "$OUT_TAR" || true
+            -cf - "${ITEMS[@]}" 2>/tmp/syed-save-tar.err | gzip -1 > "$OUT_TAR" || true
+          sync
 
-          if [ -s "$OUT_TAR" ]; then
-            echo "Saved loop state archive: $(du -h "$OUT_TAR" | awk '{print $1}')"
+          if [ -s "$OUT_TAR" ] && gzip -t "$OUT_TAR" 2>/dev/null; then
+            echo "Saved loop state archive: $(du -h "$OUT_TAR" | awk '{print $1}') (items=${#ITEMS[@]})"
           else
+            echo "WARN: Loop state archive failed integrity check."
+            head -n 5 /tmp/syed-save-tar.err 2>/dev/null || true
             rm -f "$OUT_TAR"
-            echo "WARN: Loop state archive was empty."
           fi
+          rm -f /tmp/syed-save-tar.err
           SYEDSAVE
           chmod +x "$HOME/.local/bin/syed-save-state"
 
@@ -3378,18 +3392,22 @@ jobs:
           [ -n "$IN_TAR" ] && [ -f "$IN_TAR" ] && [ -s "$IN_TAR" ] || exit 0
 
           STAGE=$(mktemp -d /tmp/syed-state-restore.XXXXXX)
-          if ! tar -xzf "$IN_TAR" -C "$STAGE" 2>/dev/null; then
-            echo "WARN: Failed to extract previous loop state archive."
+          rm -f /tmp/syed-restore-tar.err
+          if ! tar -xzf "$IN_TAR" -C "$STAGE" 2>/tmp/syed-restore-tar.err; then
+            echo "WARN: Failed to extract previous loop state archive ($IN_TAR, size=$(du -h "$IN_TAR" 2>/dev/null | awk '{print $1}'))."
+            head -n 5 /tmp/syed-restore-tar.err 2>/dev/null || true
+            rm -f /tmp/syed-restore-tar.err
             rm -rf "$STAGE"
             exit 0
           fi
+          rm -f /tmp/syed-restore-tar.err
 
           # Restore Desktop: copy saved files in, then respect any deleted default browser shortcuts
           if [ -d "$STAGE/Desktop" ]; then
             mkdir -p "$HOME/Desktop"
             cp -a "$STAGE/Desktop/." "$HOME/Desktop/" 2>/dev/null || true
           fi
-          if [ -f "$STAGE/.syed-loop-meta/desktop-listing.txt" ]; then
+          if [ -s "$STAGE/.syed-loop-meta/desktop-listing.txt" ]; then
             for _def in "Microsoft Edge.desktop" "Google Chrome.desktop" "Firefox.desktop"; do
               if ! grep -Fxq "$_def" "$STAGE/.syed-loop-meta/desktop-listing.txt" 2>/dev/null; then
                 rm -f "$HOME/Desktop/$_def"
@@ -3398,7 +3416,7 @@ jobs:
           fi
 
           # Restore user folders, Recycle Bin, keyrings, icon positions, bookmarks & browser profiles cleanly
-          for d in Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .config/google-chrome .config/microsoft-edge .mozilla/firefox .config/xfce4/desktop .config/gtk-3.0; do
+          for d in Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .local/share/applications .local/share/xfce4 .config/google-chrome .config/microsoft-edge .config/chromium .config/BraveSoftware .config/opera .config/vivaldi .config/Code .config/xfce4/desktop .config/gtk-3.0 .config/Thunar .mozilla/firefox; do
             if [ -d "$STAGE/$d" ]; then
               mkdir -p "$HOME/$d"
               cp -a "$STAGE/$d/." "$HOME/$d/" 2>/dev/null || true
@@ -3416,10 +3434,10 @@ jobs:
           done
 
           # Clear stale browser locks and configure clean automatic tab restore (no crash popup!)
-          find "$HOME/.config/google-chrome" "$HOME/.config/microsoft-edge" \
+          find "$HOME/.config/google-chrome" "$HOME/.config/microsoft-edge" "$HOME/.config/chromium" "$HOME/.config/BraveSoftware" \
             \( -name 'SingletonLock' -o -name 'SingletonCookie' -o -name 'SingletonSocket' -o -name 'RunningChromeVersion' \) \
             -delete 2>/dev/null || true
-          find "$HOME/.mozilla/firefox" \( -name '.parentlock' -o -name 'lock' \) -delete 2>/dev/null || true
+          find "$HOME/.mozilla/firefox" "$HOME/snap/firefox/common/.mozilla/firefox" \( -name '.parentlock' -o -name 'lock' \) -delete 2>/dev/null || true
 
           python3 - << 'PYPREFS'
           import glob, json, os
@@ -3429,6 +3447,10 @@ jobs:
               os.path.join(home, ".config", "google-chrome", "Profile *", "Preferences"),
               os.path.join(home, ".config", "microsoft-edge", "Default", "Preferences"),
               os.path.join(home, ".config", "microsoft-edge", "Profile *", "Preferences"),
+              os.path.join(home, ".config", "chromium", "Default", "Preferences"),
+              os.path.join(home, ".config", "chromium", "Profile *", "Preferences"),
+              os.path.join(home, ".config", "BraveSoftware", "Brave-Browser", "Default", "Preferences"),
+              os.path.join(home, ".config", "BraveSoftware", "Brave-Browser", "Profile *", "Preferences"),
           ]
           for pat in patterns:
               for path in glob.glob(pat):
@@ -3503,8 +3525,17 @@ jobs:
           chmod +x "$HOME/.local/bin/syed-restore-state"
 
           # Restore previous loop state automatically on Loop 2+ (if artifact was downloaded)
+          _RESTORE_TAR=""
           if [ -f "${RUNNER_TEMP:-/tmp}/syed-loop-restore/syed-loop-state.tar.gz" ]; then
-            "$HOME/.local/bin/syed-restore-state" "${RUNNER_TEMP:-/tmp}/syed-loop-restore/syed-loop-state.tar.gz" || true
+            _RESTORE_TAR="${RUNNER_TEMP:-/tmp}/syed-loop-restore/syed-loop-state.tar.gz"
+          elif [ -d "${RUNNER_TEMP:-/tmp}/syed-loop-restore" ]; then
+            _RESTORE_TAR=$(find "${RUNNER_TEMP:-/tmp}/syed-loop-restore" -type f -name 'syed-loop-state.tar.gz' 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$_RESTORE_TAR" ] && [ -s "$_RESTORE_TAR" ]; then
+            echo "Found previous loop archive: $_RESTORE_TAR ($(du -h "$_RESTORE_TAR" | awk '{print $1}'))"
+            "$HOME/.local/bin/syed-restore-state" "$_RESTORE_TAR" || true
+          elif [ "${LOOP_INDEX:-1}" -gt 1 ]; then
+            echo "WARN: No previous loop state archive found in ${RUNNER_TEMP:-/tmp}/syed-loop-restore"
           fi
 
           # Start virtual PulseAudio sound card at 100% full volume (unmuted) BEFORE starting desktop & Chrome
@@ -4410,17 +4441,17 @@ jobs:
           payload = {
               "viewerHost": sys.argv[1],
               "vncSecret": sys.argv[2],
-              "duration": "24 Hours",
+              "duration": "30 Hours",
               "loop": loop_num,
-              "totalLoops": 5,
-              "loopDurationHours": 4 if loop_num == 5 else 5,
+              "totalLoops": 6,
+              "loopDurationHours": 5,
               "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
           }
           with open("connection-details.json", "w", encoding="utf-8") as f:
               json.dump(payload, f)
           PYEOF
 
-          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/5)."
+          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/6)."
 
       - name: Publish Live Viewer Session
         if: steps.desktop.outcome == 'success'
@@ -4430,26 +4461,22 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Keep Live Desktop Active (4x5h + 1x4h Loops, 24 Hours Total)
+      - name: Keep Live Desktop Active (5-Hour Loop, 30 Hours Total)
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
-          TOTAL_LOOPS: 5
+          TOTAL_LOOPS: 6
+          RUNNER_TEMP: ${{ runner.temp }}
         run: |
-          if [ "${LOOP_INDEX}" -eq 5 ]; then
-            LOOP_SEC=14400
-            LOOP_HOURS=4
-          else
-            LOOP_SEC=18000
-            LOOP_HOURS=5
-          fi
+          LOOP_SEC=18000
+          LOOP_HOURS=5
           END_TS=$(( $(date +%s) + LOOP_SEC ))
           LAST_BEAT=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
           SAVED_HOST=$(python3 -c 'import json; print(json.load(open("connection-details.json")).get("viewerHost",""))' 2>/dev/null || true)
           DEAD_TUNNEL_TICKS=0
-          echo "Starting Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours active)..."
+          echo "Starting Loop ${LOOP_INDEX}/6 (5 hours active)..."
 
           pid_alive() {
             local pf="$1"
@@ -4475,7 +4502,7 @@ jobs:
             NOW_TS=$(date +%s)
             if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
               LAST_BEAT=$NOW_TS
-              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/5 alive — $((END_TS - NOW_TS))s remaining"
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/6 alive — $((END_TS - NOW_TS))s remaining"
             fi
 
             # Heal TigerVNC if Xvnc ever exited unexpectedly
@@ -4559,7 +4586,7 @@ jobs:
           stop_pid_file /tmp/syed-bridge.pid
           pulseaudio --kill 2>/dev/null || true
           vncserver -kill :1 2>/dev/null || true
-          echo "Loop ${LOOP_INDEX}/5 (${LOOP_HOURS} hours) ended cleanly."
+          echo "Loop ${LOOP_INDEX}/6 (5 hours) ended cleanly."
           exit 0
 
       - name: Save Loop Data for Next Loop
