@@ -1671,6 +1671,10 @@ jobs:
             local scr_w="$1"
             local scr_h="$2"
             if [ -n "$scr_h" ] && [ "$scr_h" -gt 200 ] 2>/dev/null && pgrep -x xfce4-panel >/dev/null 2>&1; then
+              xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s false 2>/dev/null || true
+              xfconf-query -c xfce4-panel -p /panels/panel-1/position -n -t string -s "p=8;x=0;y=${scr_h}" 2>/dev/null || true
+              xfconf-query -c xfce4-panel -p /panels/panel-1/length -n -t uint -s 100 2>/dev/null || true
+              xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s true 2>/dev/null || true
               if command -v wmctrl >/dev/null 2>&1 && [ -n "$scr_w" ]; then
                 PANEL_WID=$(wmctrl -lG 2>/dev/null | awk '$2 == "-1" && $0 ~ /xfce4-panel/ {print $1; exit}')
                 if [ -n "$PANEL_WID" ]; then
@@ -1679,10 +1683,6 @@ jobs:
                   wmctrl -i -r "$PANEL_WID" -e "0,0,${PANEL_Y},${scr_w},46" 2>/dev/null || true
                 fi
               fi
-              xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s false 2>/dev/null || true
-              xfconf-query -c xfce4-panel -p /panels/panel-1/position -n -t string -s "p=8;x=0;y=${scr_h}" 2>/dev/null || true
-              xfconf-query -c xfce4-panel -p /panels/panel-1/length -n -t uint -s 100 2>/dev/null || true
-              xfconf-query -c xfce4-panel -p /panels/panel-1/position-locked -n -t bool -s true 2>/dev/null || true
             fi
           }
           snap_desktop_to_res() {
@@ -1702,8 +1702,8 @@ jobs:
                 write_desktop_icon_order "${scr_w}x${scr_h}"
               fi
             fi
-            snap_panel_pos "$scr_w" "$scr_h" &
             xfdesktop --reload 2>/dev/null || true
+            snap_panel_pos "$scr_w" "$scr_h"
           }
           LAST_RES=$(get_screen_res)
           TICK=0
@@ -1718,12 +1718,12 @@ jobs:
                 SCR_H=$(printf "%s" "$CUR_RES" | cut -dx -f2)
                 snap_desktop_to_res "$SCR_W" "$SCR_H"
                 (
-                  sleep 0.14
+                  sleep 0.25
                   snap_panel_pos "$SCR_W" "$SCR_H"
                 ) >/dev/null 2>&1 &
               fi
               TICK=$((TICK + 1))
-              if [ $((TICK % 12)) -eq 0 ]; then
+              if [ $((TICK % 6)) -eq 0 ]; then
                 sync_recycle_bin_icon
                 SCR_W=$(printf "%s" "$CUR_RES" | cut -dx -f1)
                 if command -v wmctrl >/dev/null 2>&1 && [ -n "$SCR_W" ] && [ "$SCR_W" -gt 300 ] 2>/dev/null; then
@@ -1740,7 +1740,7 @@ jobs:
                 fi
               fi
             fi
-            sleep 0.06
+            sleep 0.15
           done
           EOF
           chmod +x "$HOME/.vnc/apply-wallpaper.sh"
