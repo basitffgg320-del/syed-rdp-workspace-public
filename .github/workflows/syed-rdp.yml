@@ -3262,8 +3262,10 @@ jobs:
 
           chmod 755 "$HOME/Desktop/"*.desktop "$HOME/.local/share/applications/google-chrome.desktop" "$HOME/.config/xfce4/panel/launcher-"*/*.desktop
 
-          # Pre-seed exact xfdesktop icon grid positions before Xvnc/xfdesktop starts (exact 5 icons top-to-bottom)
-          python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
+          # Pre-seed exact xfdesktop icon grid positions on Loop 1 only (Loop 2+ keeps exact saved user positions!)
+          if [ "${LOOP_INDEX:-1}" -le 1 ] || [ ! -d "${RUNNER_TEMP:-/tmp}/syed-loop-restore" ]; then
+            python3 "$HOME/.local/bin/syed-order-icons" "1280x720" 2>/dev/null || true
+          fi
 
           # Install loop-to-loop state persistence helpers (preserves Chrome/Edge/Firefox tabs, logins, history,
           # cookies, Desktop, Downloads, Documents, Pictures, Music, Videos, Recycle Bin, custom $HOME items & wallpaper)
@@ -3418,6 +3420,9 @@ jobs:
           # Restore user folders, Recycle Bin, keyrings, icon positions, bookmarks & browser profiles cleanly
           for d in Downloads Documents Pictures Music Videos .local/share/Trash .local/share/keyrings .local/share/applications .local/share/xfce4 .config/google-chrome .config/microsoft-edge .config/chromium .config/BraveSoftware .config/opera .config/vivaldi .config/Code .config/xfce4/desktop .config/gtk-3.0 .config/Thunar .mozilla/firefox; do
             if [ -d "$STAGE/$d" ]; then
+              if [ "$d" = ".config/xfce4/desktop" ] && [ -n "$(ls -A "$STAGE/$d" 2>/dev/null | head -n 1)" ]; then
+                rm -f "$HOME/.config/xfce4/desktop/icons.screen"*.rc "$HOME/.config/xfce4/desktop/icons.screen"*.yaml 2>/dev/null || true
+              fi
               mkdir -p "$HOME/$d"
               cp -a "$STAGE/$d/." "$HOME/$d/" 2>/dev/null || true
             fi
@@ -3510,7 +3515,16 @@ jobs:
               for _target_rc in "icons.screen0.rc" "icons.screen.latest.rc" "icons.screen0-1280x720.rc"; do
                 _tp="$HOME/.config/xfce4/desktop/$_target_rc"
                 if [ ! -f "$_tp" ] && [ "$_tp" != "$_SAVED_LATEST" ]; then
-                  cp -f "$_SAVED_LATEST" "$_tp" 2>/dev/null || true
+                  cp -a "$_SAVED_LATEST" "$_tp" 2>/dev/null || true
+                fi
+              done
+            fi
+            _SAVED_LATEST_YAML=$(ls -1t "$HOME/.config/xfce4/desktop/icons.screen"*.yaml 2>/dev/null | head -n 1 || true)
+            if [ -n "$_SAVED_LATEST_YAML" ] && [ -s "$_SAVED_LATEST_YAML" ]; then
+              for _target_y in "icons.screen0.yaml" "icons.screen.latest.yaml" "icons.screen0-1280x720.yaml"; do
+                _typ="$HOME/.config/xfce4/desktop/$_target_y"
+                if [ ! -f "$_typ" ] && [ "$_typ" != "$_SAVED_LATEST_YAML" ]; then
+                  cp -a "$_SAVED_LATEST_YAML" "$_typ" 2>/dev/null || true
                 fi
               done
             fi
