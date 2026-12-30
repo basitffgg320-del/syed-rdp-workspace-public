@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cloud-desktop:
-    name: Cloud Desktop (Loop ${{ matrix.loop }}/6)
+    name: Cloud Desktop (Loop ${{ matrix.loop }}/2)
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        loop: [1, 2, 3, 4, 5, 6]
+        loop: [1, 2]
 
     steps:
       - name: Checkout Workspace Assets
@@ -25,7 +25,7 @@ jobs:
         id: loopmeta
         env:
           LOOP_INDEX: ${{ matrix.loop }}
-          TOTAL_LOOPS: 6
+          TOTAL_LOOPS: 2
         run: |
           PREV_LOOP=$((LOOP_INDEX - 1))
           IS_LAST=0
@@ -1564,6 +1564,11 @@ jobs:
 
           apply_once() {
             ensure_dbus
+            if [ -f "$HOME/.vnc/saved-wallpaper.txt" ]; then
+              local _live_sw
+              _live_sw=$(head -n 1 "$HOME/.vnc/saved-wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
+              [ -n "$_live_sw" ] && [ -f "$_live_sw" ] && WALL="$_live_sw"
+            fi
             xsetroot -solid "#062A26" 2>/dev/null || true
             feh --no-fehbg --bg-fill "$WALL" 2>/dev/null || true
 
@@ -1792,7 +1797,12 @@ jobs:
           export XCURSOR_SIZE=24
           xsetroot -cursor_name left_ptr 2>/dev/null || true
           xsetroot -solid "#140404" 2>/dev/null || true
-          feh --no-fehbg --bg-fill /usr/share/backgrounds/xfce/syed-wallpaper.png 2>/dev/null || true
+          _INIT_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
+          if [ -f "$HOME/.vnc/saved-wallpaper.txt" ]; then
+            _SW_INIT=$(head -n 1 "$HOME/.vnc/saved-wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
+            [ -n "$_SW_INIT" ] && [ -f "$_SW_INIT" ] && _INIT_WALL="$_SW_INIT"
+          fi
+          feh --no-fehbg --bg-fill "$_INIT_WALL" 2>/dev/null || true
           xset s off -dpms 2>/dev/null || true
           if command -v dbus-run-session >/dev/null 2>&1; then
             exec dbus-run-session -- startxfce4
@@ -3292,17 +3302,70 @@ jobs:
             echo "firefox" >> "$META_DIR/running-apps.txt"
           fi
 
-          # 2. Record current wallpaper choice (Red or Blue) from live XFCE session if available
+          # 2. Record current wallpaper choice from live XFCE session (prefer active VNC-0 & any non-default image!)
           XFCE_PID=$(pgrep -n xfce4-session 2>/dev/null || pgrep -n xfdesktop 2>/dev/null || true)
           if [ -n "$XFCE_PID" ] && [ -r "/proc/$XFCE_PID/environ" ]; then
             _DB=$(tr '\0' '\n' < "/proc/$XFCE_PID/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=' | head -n 1 || true)
             [ -n "$_DB" ] && export "$_DB"
           fi
-          _CUR_WALL=$(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'last-image$' | head -n 1 | xargs -r xfconf-query -c xfce4-desktop -p 2>/dev/null || true)
+          _DEFAULT_WALL="/usr/share/backgrounds/xfce/syed-wallpaper.png"
+          _CUR_WALL=$(python3 - "$_DEFAULT_WALL" "$HOME/.vnc/saved-wallpaper.txt" << 'PYSAVEWALL'
+          import os, subprocess, sys
+          default_wall, saved_txt = sys.argv[1], sys.argv[2]
+          props = []
+          try:
+              out = subprocess.check_output(["xfconf-query", "-c", "xfce4-desktop", "-l"], text=True, stderr=subprocess.DEVNULL)
+              for line in out.splitlines():
+                  p = line.strip()
+                  if p.endswith("/last-image") or p.endswith("/image-path"):
+                      props.append(p)
+          except Exception:
+              pass
+          def read_val(prop):
+              try:
+                  return subprocess.check_output(["xfconf-query", "-c", "xfce4-desktop", "-p", prop], text=True, stderr=subprocess.DEVNULL).strip()
+              except Exception:
+                  return ""
+          def pick_best():
+              vnc_nondef = []
+              any_nondef = []
+              any_valid = []
+              for p in props:
+                  v = read_val(p)
+                  if not v or not os.path.isfile(v):
+                      continue
+                  if v != default_wall:
+                      if "monitorVNC-0" in p:
+                          vnc_nondef.append(v)
+                      any_nondef.append(v)
+                  any_valid.append(v)
+              if vnc_nondef:
+                  return vnc_nondef[0]
+              if any_nondef:
+                  return any_nondef[0]
+              if os.path.isfile(saved_txt):
+                  try:
+                      sv = open(saved_txt, "r", encoding="utf-8", errors="ignore").readline().strip()
+                      if sv and os.path.isfile(sv) and sv != default_wall:
+                          return sv
+                  except Exception:
+                      pass
+              if any_valid:
+                  return any_valid[0]
+              return ""
+          print(pick_best())
+          PYSAVEWALL
+          )
           if [ -z "$_CUR_WALL" ] && [ -f "$HOME/.vnc/saved-wallpaper.txt" ]; then
-            _CUR_WALL=$(head -n 1 "$HOME/.vnc/saved-wallpaper.txt" 2>/dev/null || true)
+            _CUR_WALL=$(head -n 1 "$HOME/.vnc/saved-wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
           fi
-          [ -n "$_CUR_WALL" ] && printf "%s\n" "$_CUR_WALL" > "$META_DIR/wallpaper.txt"
+          if [ -n "$_CUR_WALL" ]; then
+            printf "%s\n" "$_CUR_WALL" > "$META_DIR/wallpaper.txt"
+            case "$_CUR_WALL" in
+              /usr/share/backgrounds/xfce/*) ;;
+              *) [ -f "$_CUR_WALL" ] && cp -f "$_CUR_WALL" "$META_DIR/custom-wallpaper.img" 2>/dev/null || true ;;
+            esac
+          fi
 
           # 3. Record Desktop file listing so deleted default shortcuts stay deleted on next loop
           ls -1A "$HOME/Desktop" 2>/dev/null > "$META_DIR/desktop-listing.txt" || true
@@ -3473,10 +3536,23 @@ jobs:
                       pass
           PYPREFS
 
-          # Restore chosen wallpaper (Red or Blue) if user switched it in previous loop
-          if [ -f "$STAGE/.syed-loop-meta/wallpaper.txt" ]; then
-            _SAVED_WALL=$(head -n 1 "$STAGE/.syed-loop-meta/wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
+          # Restore chosen wallpaper (preset or custom) if user switched it in previous loop
+          if [ -f "$STAGE/.syed-loop-meta/wallpaper.txt" ] || [ -f "$STAGE/.syed-loop-meta/custom-wallpaper.img" ]; then
+            _SAVED_WALL=""
+            if [ -f "$STAGE/.syed-loop-meta/wallpaper.txt" ]; then
+              _SAVED_WALL=$(head -n 1 "$STAGE/.syed-loop-meta/wallpaper.txt" 2>/dev/null | tr -d '\r\n' || true)
+            fi
+            if [ -n "$_SAVED_WALL" ] && [ ! -f "$_SAVED_WALL" ] && [ -f "$STAGE/.syed-loop-meta/custom-wallpaper.img" ]; then
+              mkdir -p "$HOME/.vnc"
+              cp -f "$STAGE/.syed-loop-meta/custom-wallpaper.img" "$HOME/.vnc/custom-wallpaper.img" 2>/dev/null || true
+              _SAVED_WALL="$HOME/.vnc/custom-wallpaper.img"
+            elif [ -z "$_SAVED_WALL" ] && [ -f "$STAGE/.syed-loop-meta/custom-wallpaper.img" ]; then
+              mkdir -p "$HOME/.vnc"
+              cp -f "$STAGE/.syed-loop-meta/custom-wallpaper.img" "$HOME/.vnc/custom-wallpaper.img" 2>/dev/null || true
+              _SAVED_WALL="$HOME/.vnc/custom-wallpaper.img"
+            fi
             if [ -n "$_SAVED_WALL" ] && [ -f "$_SAVED_WALL" ]; then
+              mkdir -p "$HOME/.vnc"
               printf "%s\n" "$_SAVED_WALL" > "$HOME/.vnc/saved-wallpaper.txt"
               _XFD_XML="$HOME/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml"
               if [ -f "$_XFD_XML" ]; then
@@ -3487,7 +3563,7 @@ jobs:
               tree = ET.parse(path)
               root = tree.getroot()
               for prop in root.iter("property"):
-                  if prop.attrib.get("name") == "last-image":
+                  if prop.attrib.get("name") in ("last-image", "image-path"):
                       prop.attrib["value"] = wall
               tree.write(path, encoding="UTF-8", xml_declaration=True)
           except Exception:
@@ -4455,9 +4531,9 @@ jobs:
           payload = {
               "viewerHost": sys.argv[1],
               "vncSecret": sys.argv[2],
-              "duration": "30 Hours",
+              "duration": "10 Hours",
               "loop": loop_num,
-              "totalLoops": 6,
+              "totalLoops": 2,
               "loopDurationHours": 5,
               "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
           }
@@ -4465,7 +4541,7 @@ jobs:
               json.dump(payload, f)
           PYEOF
 
-          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/6)."
+          echo "Live HD cloud desktop stream is ready (Loop ${LOOP_INDEX}/2)."
 
       - name: Publish Live Viewer Session
         if: steps.desktop.outcome == 'success'
@@ -4475,22 +4551,20 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Keep Live Desktop Active (5-Hour Loop, 30 Hours Total)
+      - name: Keep Live Desktop Active (5-Hour Loop, 10 Hours Total)
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         env:
           LOOP_INDEX: ${{ matrix.loop }}
-          TOTAL_LOOPS: 6
+          TOTAL_LOOPS: 2
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
-          LOOP_SEC=18000
-          LOOP_HOURS=5
-          END_TS=$(( $(date +%s) + LOOP_SEC ))
+          END_TS=$(( $(date +%s) + 18000 ))
           LAST_BEAT=0
           TUNNEL_KIND=$(cat /tmp/syed-tunnel-kind 2>/dev/null || echo "cloudflared")
           SAVED_HOST=$(python3 -c 'import json; print(json.load(open("connection-details.json")).get("viewerHost",""))' 2>/dev/null || true)
           DEAD_TUNNEL_TICKS=0
-          echo "Starting Loop ${LOOP_INDEX}/6 (5 hours active)..."
+          echo "Starting Loop ${LOOP_INDEX}/2 (5 hours active)..."
 
           pid_alive() {
             local pf="$1"
@@ -4516,7 +4590,7 @@ jobs:
             NOW_TS=$(date +%s)
             if [ $((NOW_TS - LAST_BEAT)) -ge 300 ]; then
               LAST_BEAT=$NOW_TS
-              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/6 alive — $((END_TS - NOW_TS))s remaining"
+              echo "[$(date -u +%H:%M:%S)] Loop ${LOOP_INDEX}/2 alive — $((END_TS - NOW_TS))s remaining"
             fi
 
             # Heal TigerVNC if Xvnc ever exited unexpectedly
@@ -4600,7 +4674,7 @@ jobs:
           stop_pid_file /tmp/syed-bridge.pid
           pulseaudio --kill 2>/dev/null || true
           vncserver -kill :1 2>/dev/null || true
-          echo "Loop ${LOOP_INDEX}/6 (5 hours) ended cleanly."
+          echo "Loop ${LOOP_INDEX}/2 (5 hours) ended cleanly."
           exit 0
 
       - name: Save Loop Data for Next Loop
