@@ -80,11 +80,45 @@ jobs:
                 public uint dmPanningHeight;
               }
 
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              public struct DISPLAY_DEVICE {
+                public uint cb;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+                public string DeviceName;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+                public string DeviceString;
+                public uint StateFlags;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+                public string DeviceID;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+                public string DeviceKey;
+              }
+
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              public static extern bool EnumDisplayDevices(string lpDevice, uint iDevNum, ref DISPLAY_DEVICE lpDisplayDevice, uint dwFlags);
+
               [DllImport("user32.dll", CharSet = CharSet.Unicode)]
               public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
 
               [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-              public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
+              public static extern int ChangeDisplaySettingsEx(string deviceName, ref DEVMODE devMode, IntPtr hwnd, uint flags, IntPtr lParam);
+
+              [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "ChangeDisplaySettingsExW")]
+              public static extern int ChangeDisplaySettingsExCommit(string deviceName, IntPtr devMode, IntPtr hwnd, uint flags, IntPtr lParam);
+
+              const uint DISPLAY_DEVICE_ATTACHED = 0x1u;
+              const uint DISPLAY_DEVICE_PRIMARY = 0x4u;
+              const uint DISPLAY_DEVICE_MIRRORING = 0x8u;
+              const uint CDS_UPDATEREGISTRY = 0x00000001u;
+              const uint CDS_SET_PRIMARY = 0x00000010u;
+              const uint CDS_NORESET = 0x10000000u;
+              const uint DM_POSITION = 0x00000020u;
+              const uint DM_DISPLAYORIENTATION = 0x00000080u;
+              const uint DM_BITSPERPEL = 0x00040000u;
+              const uint DM_PELSWIDTH = 0x00080000u;
+              const uint DM_PELSHEIGHT = 0x00100000u;
+
+              public static string LastLog = "";
 
               public static string GetCurrentMode() {
                 DEVMODE cur = new DEVMODE();
@@ -95,54 +129,155 @@ jobs:
                 return "1280x720";
               }
 
-              public static string SetBestPortrait(int[] prefW, int[] prefH) {
+              public static string ListDisplays() {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                for (uint i = 0; i < 16; i++) {
+                  DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                  dd.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                  if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                  if ((dd.StateFlags & DISPLAY_DEVICE_MIRRORING) != 0) continue;
+                  string modeStr = "detached";
+                  DEVMODE cur = new DEVMODE();
+                  cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                  if (EnumDisplaySettings(dd.DeviceName, -1, ref cur) && cur.dmPelsWidth > 0) {
+                    modeStr = cur.dmPelsWidth + "x" + cur.dmPelsHeight + "@" + cur.dmDisplayFrequency + "Hz";
+                  }
+                  int modeCount = 0;
+                  DEVMODE tmp = new DEVMODE();
+                  tmp.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                  while (EnumDisplaySettings(dd.DeviceName, modeCount, ref tmp) && modeCount < 256) modeCount++;
+                  sb.Append(dd.DeviceName).Append(" [").Append(dd.DeviceString).Append("] flags=0x")
+                    .Append(dd.StateFlags.ToString("X")).Append(" cur=").Append(modeStr)
+                    .Append(" modes=").Append(modeCount).Append("; ");
+                }
+                return sb.ToString();
+              }
+
+              private static bool IsPortraitActive() {
+                DEVMODE cur = new DEVMODE();
+                cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                return EnumDisplaySettings(null, -1, ref cur) && cur.dmPelsHeight > cur.dmPelsWidth && cur.dmPelsWidth >= 480;
+              }
+
+              private static int ApplyModeOnDevice(string targetDev, bool isPrimary, ref DEVMODE dm) {
+                if (isPrimary) {
+                  dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+                  int r1 = ChangeDisplaySettingsEx(targetDev, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+                  if (r1 == 0) return 0;
+                  dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+                  int r2 = ChangeDisplaySettingsEx(targetDev, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+                  if (r2 == 0) return 0;
+                  return ChangeDisplaySettingsEx(targetDev, ref dm, IntPtr.Zero, 0u, IntPtr.Zero);
+                }
+
+                // Multi-monitor switch: promote targetDev to primary at (0,0) and detach other displays
+                dm.dmPositionX = 0;
+                dm.dmPositionY = 0;
+                dm.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+                int stageTarget = ChangeDisplaySettingsEx(targetDev, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET | CDS_SET_PRIMARY, IntPtr.Zero);
+                for (uint j = 0; j < 16; j++) {
+                  DISPLAY_DEVICE od = new DISPLAY_DEVICE();
+                  od.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                  if (!EnumDisplayDevices(null, j, ref od, 0)) break;
+                  if (od.DeviceName == targetDev) continue;
+                  if ((od.StateFlags & DISPLAY_DEVICE_MIRRORING) != 0) continue;
+                  if ((od.StateFlags & DISPLAY_DEVICE_ATTACHED) != 0) {
+                    DEVMODE detach = new DEVMODE();
+                    detach.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                    detach.dmPositionX = 0;
+                    detach.dmPositionY = 0;
+                    detach.dmPelsWidth = 0;
+                    detach.dmPelsHeight = 0;
+                    detach.dmFields = DM_POSITION | DM_PELSWIDTH | DM_PELSHEIGHT;
+                    ChangeDisplaySettingsEx(od.DeviceName, ref detach, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_NORESET, IntPtr.Zero);
+                  }
+                }
+                int commitRet = ChangeDisplaySettingsExCommit(null, IntPtr.Zero, IntPtr.Zero, 0u, IntPtr.Zero);
+                LastLog += "promote(" + targetDev + "):stage=" + stageTarget + ",commit=" + commitRet + "; ";
+                if (commitRet == 0 && IsPortraitActive()) return 0;
+
+                // Fallback: promote targetDev without detaching other monitor
+                int rDirect = ChangeDisplaySettingsEx(targetDev, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY | CDS_SET_PRIMARY, IntPtr.Zero);
+                LastLog += "directPrimary(" + targetDev + ")=" + rDirect + "; ";
+                return rDirect;
+              }
+
+              private static bool TrySetPortraitDevice(string devName, bool isPrimary, int[] prefW, int[] prefH) {
                 for (int i = 0; i < prefW.Length; i++) {
                   int tw = prefW[i];
                   int th = prefH[i];
                   DEVMODE dm = new DEVMODE();
                   dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
                   int idx = 0;
-                  while (EnumDisplaySettings(null, idx, ref dm)) {
+                  while (EnumDisplaySettings(devName, idx, ref dm)) {
                     if (dm.dmPelsWidth == (uint)tw && dm.dmPelsHeight == (uint)th && dm.dmBitsPerPel >= 24) {
-                      dm.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
-                      if (ChangeDisplaySettings(ref dm, 0x01 | 0x08) == 0) {
-                        return tw + "x" + th;
-                      }
+                      int ret = ApplyModeOnDevice(devName, isPrimary, ref dm);
+                      LastLog += devName + ":" + tw + "x" + th + "->ret=" + ret + "; ";
+                      if (ret == 0 && IsPortraitActive()) return true;
+                      break;
                     }
                     idx++;
                   }
                 }
-                // Try any built-in portrait mode
+                // Try any portrait mode on this adapter
                 DEVMODE any = new DEVMODE();
                 any.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
                 int aIdx = 0;
-                while (EnumDisplaySettings(null, aIdx, ref any)) {
+                while (EnumDisplaySettings(devName, aIdx, ref any)) {
                   if (any.dmPelsHeight > any.dmPelsWidth && any.dmPelsWidth >= 600 && any.dmBitsPerPel >= 24) {
-                    any.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
-                    if (ChangeDisplaySettings(ref any, 0x01 | 0x08) == 0) {
-                      return any.dmPelsWidth + "x" + any.dmPelsHeight;
-                    }
+                    uint aw = any.dmPelsWidth;
+                    uint ah = any.dmPelsHeight;
+                    int ret = ApplyModeOnDevice(devName, isPrimary, ref any);
+                    LastLog += devName + ":any(" + aw + "x" + ah + ")->ret=" + ret + "; ";
+                    if (ret == 0 && IsPortraitActive()) return true;
                   }
                   aIdx++;
                 }
-                // Try rotating the current display 90 degrees (DMDO_90) into portrait
+                // Try DMDO_90 rotation on active display
                 DEVMODE rot = new DEVMODE();
                 rot.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
-                if (EnumDisplaySettings(null, -1, ref rot) && rot.dmPelsWidth > rot.dmPelsHeight) {
+                if (EnumDisplaySettings(devName, -1, ref rot) && rot.dmPelsWidth > rot.dmPelsHeight) {
                   uint origW = rot.dmPelsWidth;
                   uint origH = rot.dmPelsHeight;
                   rot.dmPelsWidth = origH;
                   rot.dmPelsHeight = origW;
                   rot.dmDisplayOrientation = 1;
-                  rot.dmFields = 0x00000080u | 0x00080000u | 0x00100000u | 0x00040000u;
-                  if (ChangeDisplaySettings(ref rot, 0x01 | 0x08) == 0) {
-                    return origH + "x" + origW;
+                  rot.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+                  int rRot = ChangeDisplaySettingsEx(devName, ref rot, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+                  if (rRot != 0) rRot = ChangeDisplaySettingsEx(devName, ref rot, IntPtr.Zero, 0u, IntPtr.Zero);
+                  LastLog += devName + ":rot90(" + origH + "x" + origW + ")->ret=" + rRot + "; ";
+                  if (rRot == 0 && IsPortraitActive()) return true;
+                }
+                return false;
+              }
+
+              public static string SetBestPortrait(int[] prefW, int[] prefH) {
+                LastLog = "";
+                // First pass: prefer virtual display adapters (MttVDD / Indirect Display)
+                for (int pass = 0; pass < 2; pass++) {
+                  for (uint i = 0; i < 16; i++) {
+                    DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                    dd.cb = (uint)Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                    if (!EnumDisplayDevices(null, i, ref dd, 0)) break;
+                    if ((dd.StateFlags & DISPLAY_DEVICE_MIRRORING) != 0) continue;
+                    string ds = dd.DeviceString ?? "";
+                    bool isVirtual = ds.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     ds.IndexOf("MttVDD", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     ds.IndexOf("IddSample", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     ds.IndexOf("Indirect", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (pass == 0 && !isVirtual) continue;
+                    if (pass == 1 && isVirtual) continue;
+                    bool isPrimary = (dd.StateFlags & DISPLAY_DEVICE_PRIMARY) != 0;
+                    if (TrySetPortraitDevice(dd.DeviceName, isPrimary, prefW, prefH)) {
+                      return GetCurrentMode();
+                    }
                   }
                 }
                 return GetCurrentMode();
               }
 
               public static string SetBestFallback(int[] prefW, int[] prefH) {
+                LastLog = "";
                 for (int i = 0; i < prefW.Length; i++) {
                   int tw = prefW[i];
                   int th = prefH[i];
@@ -151,10 +286,18 @@ jobs:
                   int idx = 0;
                   while (EnumDisplaySettings(null, idx, ref dm)) {
                     if (dm.dmPelsWidth == (uint)tw && dm.dmPelsHeight == (uint)th && dm.dmBitsPerPel >= 24) {
-                      dm.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
-                      if (ChangeDisplaySettings(ref dm, 0x01 | 0x08) == 0) {
-                        return tw + "x" + th;
+                      dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
+                      int r1 = ChangeDisplaySettingsEx(null, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
+                      if (r1 != 0) {
+                        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+                        r1 = ChangeDisplaySettingsEx(null, ref dm, IntPtr.Zero, CDS_UPDATEREGISTRY, IntPtr.Zero);
                       }
+                      if (r1 != 0) {
+                        r1 = ChangeDisplaySettingsEx(null, ref dm, IntPtr.Zero, 0u, IntPtr.Zero);
+                      }
+                      LastLog += "fb:" + tw + "x" + th + "->ret=" + r1 + "; ";
+                      if (r1 == 0) return GetCurrentMode();
+                      break;
                     }
                     idx++;
                   }
@@ -189,8 +332,11 @@ jobs:
           $prefPH = [int[]](1280, 1280, 1024, 1920, 1440)
           $isPortraitMode = $false
 
+          Write-Host "Displays before setup: $([SyedWin.Native]::ListDisplays())"
+
           try {
             $appliedMode = [SyedWin.Native]::SetBestPortrait($prefPW, $prefPH)
+            Write-Host "Tier 1 result: $appliedMode | $([SyedWin.Native]::LastLog)"
             if ($appliedMode -match '^(\d+)x(\d+)$') {
               $deskW = [int]$Matches[1]
               $deskH = [int]$Matches[2]
@@ -217,6 +363,9 @@ jobs:
             <monitors>
               <count>1</count>
             </monitors>
+            <global>
+              <g_refresh_rate>60</g_refresh_rate>
+            </global>
             <resolutions>
               <resolution>
                 <width>720</width>
@@ -229,13 +378,13 @@ jobs:
                 <refresh_rate>60</refresh_rate>
               </resolution>
               <resolution>
-                <width>1080</width>
-                <height>1920</height>
+                <width>768</width>
+                <height>1024</height>
                 <refresh_rate>60</refresh_rate>
               </resolution>
               <resolution>
-                <width>1280</width>
-                <height>720</height>
+                <width>1080</width>
+                <height>1920</height>
                 <refresh_rate>60</refresh_rate>
               </resolution>
             </resolutions>
@@ -243,16 +392,25 @@ jobs:
               <CustomEdid>false</CustomEdid>
               <PreventSpoof>true</PreventSpoof>
               <HardwareCursor>true</HardwareCursor>
+              <logging>true</logging>
+              <debuglogging>false</debuglogging>
             </options>
           </vdd_settings>
           '@
               Set-Content -Path (Join-Path $vddDir 'vdd_settings.xml') -Value $vddXml -Encoding UTF8
 
+              # Point MikeTheTech VDDPATH registry key to C:\VirtualDisplayDriver BEFORE driver install
+              $vddRegKey = 'HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver'
+              if (-not (Test-Path $vddRegKey)) {
+                New-Item -Path $vddRegKey -Force | Out-Null
+              }
+              Set-ItemProperty -Path $vddRegKey -Name 'VDDPATH' -Value $vddDir -Type String
+
               $ghHeaders = @{ 'User-Agent' = 'syed-rdp-setup/1.0' }
               $vddRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest' -Headers $ghHeaders -TimeoutSec 20
               $vddAsset = $vddRel.assets | Where-Object {
                 $_.name -match '\.zip$' -and $_.name -notmatch 'ARM64|arm64' -and $_.name -match 'Driver|VDD|x64'
-              } | Sort-Object { if ($_.name -match 'Driver.Only|Driver-Only|Signed') { 0 } else { 1 } } | Select-Object -First 1
+              } | Sort-Object { if ($_.name -match 'Driver\.Only|Driver-Only|Signed') { 0 } else { 1 } } | Select-Object -First 1
               if (-not $vddAsset) {
                 throw 'No x64 driver zip found in Virtual-Display-Driver latest release.'
               }
@@ -318,10 +476,24 @@ jobs:
               & $nefExe.FullName --install-driver --inf-path $infFile.FullName | Out-Host
               Start-Sleep -Seconds 3
 
-              # Switch primary output to the virtual portrait display and verify
-              Start-Process -FilePath 'DisplaySwitch.exe' -ArgumentList '/external' -NoNewWindow -ErrorAction SilentlyContinue
-              Start-Sleep -Seconds 3
+              $afterInstall = [SyedWin.Native]::ListDisplays()
+              if ($afterInstall -notmatch 'Virtual|MttVDD|IddSample|Indirect') {
+                Write-Host 'VDD adapter not yet visible; trying pnputil /add-driver /install...'
+                pnputil.exe /add-driver "$($infFile.FullName)" /install | Out-Host
+                Start-Sleep -Seconds 3
+                $afterInstall = [SyedWin.Native]::ListDisplays()
+              }
+              Write-Host "Displays after VDD install: $afterInstall"
+
+              # Directly promote MttVDD monitor to primary 720x1280 portrait via ChangeDisplaySettingsExW
               $appliedVdd = [SyedWin.Native]::SetBestPortrait($prefPW, $prefPH)
+              Write-Host "Tier 2 direct switch: $appliedVdd | $([SyedWin.Native]::LastLog)"
+              if ($appliedVdd -notmatch '^(\d+)x(\d+)$' -or ([int]$Matches[2] -le [int]$Matches[1])) {
+                Start-Process -FilePath 'DisplaySwitch.exe' -ArgumentList '/external' -NoNewWindow -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 3
+                $appliedVdd = [SyedWin.Native]::SetBestPortrait($prefPW, $prefPH)
+                Write-Host "Tier 2 after DisplaySwitch /external: $appliedVdd | $([SyedWin.Native]::LastLog)"
+              }
               if ($appliedVdd -match '^(\d+)x(\d+)$') {
                 $candW = [int]$Matches[1]
                 $candH = [int]$Matches[2]
@@ -334,6 +506,9 @@ jobs:
                   Write-Host "VDD installed ($appliedVdd) but not portrait; restoring internal display safely..."
                   Start-Process -FilePath 'DisplaySwitch.exe' -ArgumentList '/internal' -NoNewWindow -ErrorAction SilentlyContinue
                   Start-Sleep -Seconds 2
+                  Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
+                    Write-Host "VideoAdapter: $($_.Name) status=$($_.Status) err=$($_.ConfigManagerErrorCode) res=$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)"
+                  }
                 }
               }
             } catch {
@@ -345,9 +520,22 @@ jobs:
           if (-not $isPortraitMode) {
             Write-Host 'Tier 3: Falling back to tallest built-in display mode...'
             $fallbackMode = [SyedWin.Native]::SetBestFallback([int[]](1280, 1024, 1280, 1280), [int[]](1024, 768, 800, 720))
+            Write-Host "Tier 3 result: $fallbackMode | $([SyedWin.Native]::LastLog)"
             if ($fallbackMode -match '^(\d+)x(\d+)$') {
               $deskW = [int]$Matches[1]
               $deskH = [int]$Matches[2]
+            }
+            if ($deskW -eq 1280 -and $deskH -eq 720) {
+              try {
+                if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+                  Set-DisplayResolution -Width 1024 -Height 768 -Force -ErrorAction SilentlyContinue
+                  $sr = [SyedWin.Native]::GetCurrentMode()
+                  if ($sr -match '^(\d+)x(\d+)$') {
+                    $deskW = [int]$Matches[1]
+                    $deskH = [int]$Matches[2]
+                  }
+                }
+              } catch {}
             }
             Write-Host "Active Windows display resolution: $($deskW)x$($deskH)"
           }
