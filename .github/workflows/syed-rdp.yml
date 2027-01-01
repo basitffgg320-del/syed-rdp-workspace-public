@@ -86,7 +86,16 @@ jobs:
               [DllImport("user32.dll", CharSet = CharSet.Unicode)]
               public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
 
-              public static string SetBestWidescreen(int[] prefW, int[] prefH) {
+              public static string GetCurrentMode() {
+                DEVMODE cur = new DEVMODE();
+                cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (EnumDisplaySettings(null, -1, ref cur)) {
+                  return cur.dmPelsWidth + "x" + cur.dmPelsHeight;
+                }
+                return "1280x720";
+              }
+
+              public static string SetBestPortrait(int[] prefW, int[] prefH) {
                 for (int i = 0; i < prefW.Length; i++) {
                   int tw = prefW[i];
                   int th = prefH[i];
@@ -96,20 +105,61 @@ jobs:
                   while (EnumDisplaySettings(null, idx, ref dm)) {
                     if (dm.dmPelsWidth == (uint)tw && dm.dmPelsHeight == (uint)th && dm.dmBitsPerPel >= 24) {
                       dm.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
-                      int res = ChangeDisplaySettings(ref dm, 0x01 | 0x08);
-                      if (res == 0) {
+                      if (ChangeDisplaySettings(ref dm, 0x01 | 0x08) == 0) {
                         return tw + "x" + th;
                       }
                     }
                     idx++;
                   }
                 }
-                DEVMODE cur = new DEVMODE();
-                cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
-                if (EnumDisplaySettings(null, -1, ref cur)) {
-                  return cur.dmPelsWidth + "x" + cur.dmPelsHeight;
+                // Try any built-in portrait mode
+                DEVMODE any = new DEVMODE();
+                any.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                int aIdx = 0;
+                while (EnumDisplaySettings(null, aIdx, ref any)) {
+                  if (any.dmPelsHeight > any.dmPelsWidth && any.dmPelsWidth >= 600 && any.dmBitsPerPel >= 24) {
+                    any.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
+                    if (ChangeDisplaySettings(ref any, 0x01 | 0x08) == 0) {
+                      return any.dmPelsWidth + "x" + any.dmPelsHeight;
+                    }
+                  }
+                  aIdx++;
                 }
-                return "1280x720";
+                // Try rotating the current display 90 degrees (DMDO_90) into portrait
+                DEVMODE rot = new DEVMODE();
+                rot.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (EnumDisplaySettings(null, -1, ref rot) && rot.dmPelsWidth > rot.dmPelsHeight) {
+                  uint origW = rot.dmPelsWidth;
+                  uint origH = rot.dmPelsHeight;
+                  rot.dmPelsWidth = origH;
+                  rot.dmPelsHeight = origW;
+                  rot.dmDisplayOrientation = 1;
+                  rot.dmFields = 0x00000080u | 0x00080000u | 0x00100000u | 0x00040000u;
+                  if (ChangeDisplaySettings(ref rot, 0x01 | 0x08) == 0) {
+                    return origH + "x" + origW;
+                  }
+                }
+                return GetCurrentMode();
+              }
+
+              public static string SetBestFallback(int[] prefW, int[] prefH) {
+                for (int i = 0; i < prefW.Length; i++) {
+                  int tw = prefW[i];
+                  int th = prefH[i];
+                  DEVMODE dm = new DEVMODE();
+                  dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                  int idx = 0;
+                  while (EnumDisplaySettings(null, idx, ref dm)) {
+                    if (dm.dmPelsWidth == (uint)tw && dm.dmPelsHeight == (uint)th && dm.dmBitsPerPel >= 24) {
+                      dm.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
+                      if (ChangeDisplaySettings(ref dm, 0x01 | 0x08) == 0) {
+                        return tw + "x" + th;
+                      }
+                    }
+                    idx++;
+                  }
+                }
+                return GetCurrentMode();
               }
             }
           }
@@ -131,66 +181,233 @@ jobs:
             }
           }
 
-          # Set crisp 16:9 widescreen resolution (matches SYED RDP 10h-30D preview & fullscreen)
-          $deskW = 1280
-          $deskH = 720
+          # Set TRUE upright portrait resolution (720x1280) so Windows 6h fills a vertical phone
+          # screen top-to-bottom exactly like SYED RDP 10h-30D!
+          $deskW = 720
+          $deskH = 1280
+          $prefPW = [int[]](720, 680, 768, 1080, 720)
+          $prefPH = [int[]](1280, 1280, 1024, 1920, 1440)
+          $isPortraitMode = $false
+
           try {
-            $appliedMode = [SyedWin.Native]::SetBestWidescreen([int[]](1280, 1366, 1280, 1600, 1920, 1280), [int[]](720, 768, 768, 900, 1080, 800))
+            $appliedMode = [SyedWin.Native]::SetBestPortrait($prefPW, $prefPH)
             if ($appliedMode -match '^(\d+)x(\d+)$') {
+              $deskW = [int]$Matches[1]
+              $deskH = [int]$Matches[2]
+              if ($deskH -gt $deskW) {
+                $isPortraitMode = $true
+                Write-Host "Tier 1 native/rotated portrait mode active: $($deskW)x$($deskH)"
+              }
+            }
+          } catch {
+            Write-Host "Tier 1 portrait check skipped: $($_.Exception.Message)"
+          }
+
+          if (-not $isPortraitMode) {
+            Write-Host 'Tier 2: Installing Virtual Display Driver (IddCx, zero reboot) for 720x1280 portrait...'
+            try {
+              $vddDir = 'C:\VirtualDisplayDriver'
+              $vddTmp = Join-Path $workDir 'vdd-setup'
+              New-Item -ItemType Directory -Path $vddDir -Force | Out-Null
+              New-Item -ItemType Directory -Path $vddTmp -Force | Out-Null
+
+              $vddXml = @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vdd_settings>
+            <monitors>
+              <count>1</count>
+            </monitors>
+            <resolutions>
+              <resolution>
+                <width>720</width>
+                <height>1280</height>
+                <refresh_rate>60</refresh_rate>
+              </resolution>
+              <resolution>
+                <width>680</width>
+                <height>1280</height>
+                <refresh_rate>60</refresh_rate>
+              </resolution>
+              <resolution>
+                <width>1080</width>
+                <height>1920</height>
+                <refresh_rate>60</refresh_rate>
+              </resolution>
+              <resolution>
+                <width>1280</width>
+                <height>720</height>
+                <refresh_rate>60</refresh_rate>
+              </resolution>
+            </resolutions>
+            <options>
+              <CustomEdid>false</CustomEdid>
+              <PreventSpoof>true</PreventSpoof>
+              <HardwareCursor>true</HardwareCursor>
+            </options>
+          </vdd_settings>
+          '@
+              Set-Content -Path (Join-Path $vddDir 'vdd_settings.xml') -Value $vddXml -Encoding UTF8
+
+              $ghHeaders = @{ 'User-Agent' = 'syed-rdp-setup/1.0' }
+              $vddRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest' -Headers $ghHeaders -TimeoutSec 20
+              $vddAsset = $vddRel.assets | Where-Object {
+                $_.name -match '\.zip$' -and $_.name -notmatch 'ARM64|arm64' -and $_.name -match 'Driver|VDD|x64'
+              } | Sort-Object { if ($_.name -match 'Driver.Only|Driver-Only|Signed') { 0 } else { 1 } } | Select-Object -First 1
+              if (-not $vddAsset) {
+                throw 'No x64 driver zip found in Virtual-Display-Driver latest release.'
+              }
+              $vddZip = Join-Path $vddTmp 'vdd.zip'
+              $vddExt = Join-Path $vddTmp 'vdd'
+              Write-Host "Downloading $($vddAsset.name)..."
+              Invoke-WebRequest -Uri $vddAsset.browser_download_url -OutFile $vddZip -UseBasicParsing -TimeoutSec 45
+              Expand-Archive -Path $vddZip -DestinationPath $vddExt -Force
+
+              $infFile = Get-ChildItem -Path $vddExt -Filter 'MttVDD.inf' -Recurse | Select-Object -First 1
+              if (-not $infFile) {
+                $infFile = Get-ChildItem -Path $vddExt -Filter '*.inf' -Recurse | Select-Object -First 1
+              }
+              if (-not $infFile) {
+                throw 'MttVDD.inf not found inside driver archive.'
+              }
+
+              # Copy settings XML beside the INF too so any VDD build picks it up immediately
+              Copy-Item -Path (Join-Path $vddDir 'vdd_settings.xml') -Destination (Join-Path $infFile.DirectoryName 'vdd_settings.xml') -Force -ErrorAction SilentlyContinue
+
+              # Trust signing certs silently so headless install never blocks on prompts
+              $catFiles = Get-ChildItem -Path $infFile.DirectoryName -Filter '*.cat' -Recurse
+              foreach ($cf in $catFiles) {
+                try {
+                  $sig = Get-AuthenticodeSignature -FilePath $cf.FullName
+                  if ($sig.SignerCertificate) {
+                    $cerPath = Join-Path $vddTmp ($sig.SignerCertificate.Thumbprint + '.cer')
+                    [System.IO.File]::WriteAllBytes($cerPath, $sig.SignerCertificate.Export([System.Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+                    Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' -ErrorAction SilentlyContinue | Out-Null
+                    Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\LocalMachine\Root' -ErrorAction SilentlyContinue | Out-Null
+                  }
+                } catch {}
+              }
+              Get-ChildItem -Path $vddExt -Filter '*.cer' -Recurse | ForEach-Object {
+                Import-Certificate -FilePath $_.FullName -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' -ErrorAction SilentlyContinue | Out-Null
+                Import-Certificate -FilePath $_.FullName -CertStoreLocation 'Cert:\LocalMachine\Root' -ErrorAction SilentlyContinue | Out-Null
+              }
+
+              $nefRel = Invoke-RestMethod -Uri 'https://api.github.com/repos/nefarius/nefcon/releases/latest' -Headers $ghHeaders -TimeoutSec 20
+              $nefAsset = $nefRel.assets | Where-Object { $_.name -match '\.zip$' } | Select-Object -First 1
+              if (-not $nefAsset) {
+                throw 'No nefcon zip found in latest release.'
+              }
+              $nefZip = Join-Path $vddTmp 'nefcon.zip'
+              $nefExt = Join-Path $vddTmp 'nefcon'
+              Invoke-WebRequest -Uri $nefAsset.browser_download_url -OutFile $nefZip -UseBasicParsing -TimeoutSec 45
+              Expand-Archive -Path $nefZip -DestinationPath $nefExt -Force
+              $nefExe = Get-ChildItem -Path $nefExt -Filter 'nefconw.exe' -Recurse | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+              if (-not $nefExe) {
+                $nefExe = Get-ChildItem -Path $nefExt -Filter 'nefconw.exe' -Recurse | Select-Object -First 1
+              }
+              if (-not $nefExe) {
+                throw 'nefconw.exe not found inside nefcon archive.'
+              }
+
+              $hwid = 'Root\MttVDD'
+              $infText = Get-Content -Path $infFile.FullName -Raw
+              if ($infText -match '(Root\\[A-Za-z0-9_]+)') {
+                $hwid = $Matches[1]
+              }
+              Write-Host "Installing VDD ($hwid) via $($infFile.Name)..."
+              & $nefExe.FullName --create-device-node --hardware-id $hwid --class-name Display --class-guid 4d36e968-e325-11ce-bfc1-08002be10318 | Out-Host
+              & $nefExe.FullName --install-driver --inf-path $infFile.FullName | Out-Host
+              Start-Sleep -Seconds 3
+
+              # Switch primary output to the virtual portrait display and verify
+              Start-Process -FilePath 'DisplaySwitch.exe' -ArgumentList '/external' -NoNewWindow -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 3
+              $appliedVdd = [SyedWin.Native]::SetBestPortrait($prefPW, $prefPH)
+              if ($appliedVdd -match '^(\d+)x(\d+)$') {
+                $candW = [int]$Matches[1]
+                $candH = [int]$Matches[2]
+                if ($candH -gt $candW) {
+                  $deskW = $candW
+                  $deskH = $candH
+                  $isPortraitMode = $true
+                  Write-Host "Tier 2 Virtual Display portrait active: $($deskW)x$($deskH)"
+                } else {
+                  Write-Host "VDD installed ($appliedVdd) but not portrait; restoring internal display safely..."
+                  Start-Process -FilePath 'DisplaySwitch.exe' -ArgumentList '/internal' -NoNewWindow -ErrorAction SilentlyContinue
+                  Start-Sleep -Seconds 2
+                }
+              }
+            } catch {
+              Write-Host "Tier 2 Virtual Display skipped: $($_.Exception.Message)"
+              Start-Process -FilePath 'DisplaySwitch.exe' -ArgumentList '/internal' -NoNewWindow -ErrorAction SilentlyContinue
+            }
+          }
+
+          if (-not $isPortraitMode) {
+            Write-Host 'Tier 3: Falling back to tallest built-in display mode...'
+            $fallbackMode = [SyedWin.Native]::SetBestFallback([int[]](1280, 1024, 1280, 1280), [int[]](1024, 768, 800, 720))
+            if ($fallbackMode -match '^(\d+)x(\d+)$') {
               $deskW = [int]$Matches[1]
               $deskH = [int]$Matches[2]
             }
             Write-Host "Active Windows display resolution: $($deskW)x$($deskH)"
-          } catch {
-            try {
-              Set-DisplayResolution -Width 1280 -Height 720 -Force -ErrorAction Stop | Out-Null
-              Write-Host 'Display set to 1280x720 via Set-DisplayResolution'
-            } catch {
-              Write-Host 'Keeping default display resolution.'
-            }
           }
 
           # Fit all 5 portrait SYED wallpapers cleanly into crisp widescreen ($deskW x $deskH) canvases
           # so the full SYED Desktop swirl + logo is 100% visible with color-matched glowing sides
           Add-Type -AssemblyName System.Drawing
           function Save-FittedWallpaper([string]$SrcPath, [string]$DstPath, [int]$TargetW, [int]$TargetH) {
-            $src = [System.Drawing.Image]::FromFile($SrcPath)
+            $src = New-Object System.Drawing.Bitmap($SrcPath)
             $bmp = New-Object System.Drawing.Bitmap($TargetW, $TargetH)
-            $blurTmp = New-Object System.Drawing.Bitmap(64, 36)
             try {
               $isPortrait = ($src.Height -gt $src.Width)
-              if ($isPortrait) {
-                $cropX = 0
-                $cropY = [int]($src.Height * 0.22)
-                $cropW = $src.Width
-                $cropH = [int]($src.Height * 0.64)
-                if (($cropY + $cropH) -gt $src.Height) { $cropH = $src.Height - $cropY }
-              } else {
-                $cropX = 0
-                $cropY = 0
-                $cropW = $src.Width
-                $cropH = $src.Height
-              }
-              $srcRect = New-Object System.Drawing.Rectangle($cropX, $cropY, $cropW, $cropH)
-
-              $bg = [System.Drawing.Graphics]::FromImage($blurTmp)
-              try {
-                $bg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                $bg.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, 64, 36)), $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
-              } finally {
-                $bg.Dispose()
-              }
-
               $g = [System.Drawing.Graphics]::FromImage($bmp)
               try {
                 $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
                 $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
                 $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                $g.DrawImage($blurTmp, (New-Object System.Drawing.Rectangle(0, 0, $TargetW, $TargetH)))
-                $shade = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(72, 0, 0, 0))
-                try { $g.FillRectangle($shade, 0, 0, $TargetW, $TargetH) } finally { $shade.Dispose() }
 
-                if ($isPortrait) {
+                $targetPortrait = ($TargetH -gt $TargetW)
+                if ($isPortrait -and $targetPortrait) {
+                  # Full-bleed edge-to-edge portrait cover-fill (exact match to 10h-30D portrait desktop!)
+                  $scale = [Math]::Max($TargetW / [double]$src.Width, $TargetH / [double]$src.Height)
+                  $drawW = [int][Math]::Round($src.Width * $scale)
+                  $drawH = [int][Math]::Round($src.Height * $scale)
+                  $drawX = [int][Math]::Round(($TargetW - $drawW) / 2.0)
+                  $drawY = [int][Math]::Round(($TargetH - $drawH) / 2.0)
+                  $srcRect = New-Object System.Drawing.Rectangle(0, 0, $src.Width, $src.Height)
+                  $dstRect = New-Object System.Drawing.Rectangle($drawX, $drawY, $drawW, $drawH)
+                  $g.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+                } elseif ($isPortrait) {
+                  # Sample clean text-free top & bottom color tones so sides have ZERO duplicated text
+                  $topY = [Math]::Max(1, [int]($src.Height * 0.04))
+                  $midY = [Math]::Max(1, [int]($src.Height * 0.14))
+                  $botY = [Math]::Min($src.Height - 2, [int]($src.Height * 0.94))
+                  $cTop = $src.GetPixel([int]($src.Width * 0.5), $topY)
+                  $cMid = $src.GetPixel([int]($src.Width * 0.5), $midY)
+                  $cBot = $src.GetPixel([int]($src.Width * 0.5), $botY)
+                  $bgBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+                    (New-Object System.Drawing.Point(0, 0)),
+                    (New-Object System.Drawing.Point(0, $TargetH)),
+                    $cTop,
+                    $cBot
+                  )
+                  try {
+                    $cb = New-Object System.Drawing.Drawing2D.ColorBlend(3)
+                    $cb.Colors = [System.Drawing.Color[]]@($cTop, $cMid, $cBot)
+                    $cb.Positions = [float[]]@(0.0, 0.45, 1.0)
+                    $bgBrush.InterpolationColors = $cb
+                    $g.FillRectangle($bgBrush, 0, 0, $TargetW, $TargetH)
+                  } finally {
+                    $bgBrush.Dispose()
+                  }
+
+                  $cropX = 0
+                  $cropY = [int]($src.Height * 0.22)
+                  $cropW = $src.Width
+                  $cropH = [int]($src.Height * 0.64)
+                  if (($cropY + $cropH) -gt $src.Height) { $cropH = $src.Height - $cropY }
+                  $srcRect = New-Object System.Drawing.Rectangle($cropX, $cropY, $cropW, $cropH)
+
                   $scale = [Math]::Min($TargetW / [double]$cropW, $TargetH / [double]$cropH)
                   $drawW = [int][Math]::Round($cropW * $scale)
                   $drawH = [int][Math]::Round($cropH * $scale)
@@ -198,7 +415,32 @@ jobs:
                   $drawY = [int][Math]::Round(($TargetH - $drawH) / 2.0)
                   $dstRect = New-Object System.Drawing.Rectangle($drawX, $drawY, $drawW, $drawH)
                   $g.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+
+                  # Softly feather left & right edges into the clean background gradient (zero vertical seams!)
+                  $fadeW = [Math]::Max(48, [int]($drawW * 0.16))
+                  $leftEdgeCol = [System.Drawing.Color]::FromArgb(255, $cMid.R, $cMid.G, $cMid.B)
+                  $transCol = [System.Drawing.Color]::FromArgb(0, $cMid.R, $cMid.G, $cMid.B)
+                  $leftBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+                    (New-Object System.Drawing.Point($drawX, 0)),
+                    (New-Object System.Drawing.Point(($drawX + $fadeW), 0)),
+                    $leftEdgeCol,
+                    $transCol
+                  )
+                  $rightBrush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+                    (New-Object System.Drawing.Point(($drawX + $drawW - $fadeW), 0)),
+                    (New-Object System.Drawing.Point(($drawX + $drawW), 0)),
+                    $transCol,
+                    $leftEdgeCol
+                  )
+                  try {
+                    $g.FillRectangle($leftBrush, $drawX, 0, $fadeW, $TargetH)
+                    $g.FillRectangle($rightBrush, ($drawX + $drawW - $fadeW), 0, $fadeW, $TargetH)
+                  } finally {
+                    $leftBrush.Dispose()
+                    $rightBrush.Dispose()
+                  }
                 } else {
+                  $srcRect = New-Object System.Drawing.Rectangle(0, 0, $src.Width, $src.Height)
                   $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $TargetW, $TargetH)), $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
                 }
               } finally {
@@ -206,7 +448,6 @@ jobs:
               }
               $bmp.Save($DstPath, [System.Drawing.Imaging.ImageFormat]::Png)
             } finally {
-              $blurTmp.Dispose()
               $bmp.Dispose()
               $src.Dispose()
             }
@@ -1012,10 +1253,10 @@ jobs:
             return $null
           }
 
-          # Re-minimize GitHub Actions runner console once more after artifact upload
+          # Re-minimize GitHub Actions runner console & close harmless startup paging-file popup
           try {
-            if (-not ('SyedWin.Native' -as [type])) {
-              Add-Type -Namespace SyedWin -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);'
+            if (-not ('SyedWin.Dlg' -as [type])) {
+              Add-Type -Namespace SyedWin -Name Dlg -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow); [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern System.IntPtr FindWindow(string lpClassName, string lpWindowName); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);'
             }
             Get-Process | Where-Object {
               $_.MainWindowHandle -ne [IntPtr]::Zero -and (
@@ -1023,7 +1264,11 @@ jobs:
                 $_.ProcessName -in @('WindowsTerminal', 'OpenConsole')
               )
             } | ForEach-Object {
-              [SyedWin.Native]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null
+              [SyedWin.Dlg]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null
+            }
+            $spHwnd = [SyedWin.Dlg]::FindWindow('#32770', 'System Properties')
+            if ($spHwnd -ne [IntPtr]::Zero) {
+              [SyedWin.Dlg]::PostMessage($spHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
             }
           } catch {}
 
