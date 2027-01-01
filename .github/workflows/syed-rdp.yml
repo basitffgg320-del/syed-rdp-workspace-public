@@ -178,34 +178,224 @@ jobs:
           }
           Write-Host 'TightVNC ready on 127.0.0.1:5900'
 
-          Write-Host 'Installing websockify...'
-          python -m pip install --quiet --disable-pip-version-check websockify
-
           $bridgePy = @'
-          from websockify.websocketproxy import ProxyRequestHandler, WebSocketProxy
+          import asyncio, base64, hashlib, os, socket, struct, sys, traceback
 
-          class SyedWinProxyHandler(ProxyRequestHandler):
-              def do_GET(self):
-                  if self.path.split("?", 1)[0] == "/audio":
-                      self.send_response(404)
-                      self.end_headers()
+          HOST = "127.0.0.1"
+          PORT = 6080
+          VNC_HOST = "127.0.0.1"
+          VNC_PORT = 5900
+          WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+          LOG_PATH = r"C:\syed-rdp\bridge.log"
+
+          def log_msg(msg: str):
+              try:
+                  with open(LOG_PATH, "a", encoding="utf-8", errors="ignore") as f:
+                      f.write(msg + "\n")
+              except Exception:
+                  pass
+
+          try:
+              _log_f = open(LOG_PATH, "a", encoding="utf-8", buffering=1, errors="ignore")
+              sys.stdout = _log_f
+              sys.stderr = _log_f
+          except Exception:
+              sys.stdout = open(os.devnull, "w")
+              sys.stderr = open(os.devnull, "w")
+
+          vnc_writers = set()
+
+          def make_ws_frame(opcode: int, payload: bytes) -> bytes:
+              n = len(payload)
+              b0 = 0x80 | (opcode & 0x0F)
+              if n < 126:
+                  return bytes([b0, n]) + payload
+              if n < 65536:
+                  return struct.pack("!BBH", b0, 126, n) + payload
+              return struct.pack("!BBQ", b0, 127, n) + payload
+
+          def unmask_bytes(data: bytes, mask: bytes) -> bytes:
+              n = len(data)
+              if n == 0:
+                  return b""
+              m0, m1, m2, m3 = mask[0], mask[1], mask[2], mask[3]
+              out = bytearray(data)
+              for i in range(0, n, 4):
+                  out[i] ^= m0
+              for i in range(1, n, 4):
+                  out[i] ^= m1
+              for i in range(2, n, 4):
+                  out[i] ^= m2
+              for i in range(3, n, 4):
+                  out[i] ^= m3
+              return bytes(out)
+
+          def set_tcp_nodelay(writer: asyncio.StreamWriter):
+              try:
+                  sock = writer.get_extra_info("socket")
+                  if sock is not None:
+                      sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                      sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+              except Exception:
+                  pass
+
+          async def read_ws_frame(reader: asyncio.StreamReader):
+              hdr = await reader.readexactly(2)
+              b1, b2 = hdr[0], hdr[1]
+              opcode = b1 & 0x0F
+              masked = (b2 & 0x80) != 0
+              length = b2 & 0x7F
+              if length == 126:
+                  length = struct.unpack("!H", await reader.readexactly(2))[0]
+              elif length == 127:
+                  length = struct.unpack("!Q", await reader.readexactly(8))[0]
+              if length > 16 * 1024 * 1024:
+                  raise ValueError("Frame too large")
+              mask = await reader.readexactly(4) if masked else None
+              payload = await reader.readexactly(length) if length > 0 else b""
+              if mask is not None and payload:
+                  payload = unmask_bytes(payload, mask)
+              return opcode, payload
+
+          async def bridge_vnc(ws_reader: asyncio.StreamReader, ws_writer: asyncio.StreamWriter):
+              vnc_reader, vnc_writer = await asyncio.wait_for(
+                  asyncio.open_connection(VNC_HOST, VNC_PORT, limit=4 * 1024 * 1024),
+                  timeout=5.0,
+              )
+              set_tcp_nodelay(vnc_writer)
+              vnc_writers.add(ws_writer)
+
+              async def tcp_to_ws():
+                  try:
+                      while True:
+                          chunk = await vnc_reader.read(262144)
+                          if not chunk:
+                              break
+                          if ws_writer.is_closing():
+                              break
+                          ws_writer.write(make_ws_frame(0x2, chunk))
+                          await asyncio.wait_for(ws_writer.drain(), timeout=60.0)
+                  except Exception as exc:
+                      log_msg(f"tcp_to_ws end: {exc!r}")
+
+              async def ws_to_tcp():
+                  try:
+                      while True:
+                          opcode, payload = await read_ws_frame(ws_reader)
+                          if opcode == 0x8:
+                              if not ws_writer.is_closing():
+                                  try:
+                                      ws_writer.write(b"\x88\x00")
+                                  except Exception:
+                                      pass
+                              break
+                          if opcode == 0x9:
+                              if not ws_writer.is_closing():
+                                  try:
+                                      ws_writer.write(make_ws_frame(0xA, payload))
+                                  except Exception:
+                                      pass
+                              continue
+                          if opcode == 0xA:
+                              continue
+                          if opcode in (0x0, 0x1, 0x2) and payload:
+                              vnc_writer.write(payload)
+                              await asyncio.wait_for(vnc_writer.drain(), timeout=60.0)
+                  except Exception as exc:
+                      log_msg(f"ws_to_tcp end: {exc!r}")
+
+              t1 = asyncio.create_task(tcp_to_ws())
+              t2 = asyncio.create_task(ws_to_tcp())
+              try:
+                  done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+                  for p in pending:
+                      p.cancel()
+                  await asyncio.gather(*pending, return_exceptions=True)
+              finally:
+                  vnc_writers.discard(ws_writer)
+                  try:
+                      vnc_writer.close()
+                  except Exception:
+                      pass
+
+          async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+              set_tcp_nodelay(writer)
+              try:
+                  header_bytes = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
+                  lines = header_bytes.decode("latin1", errors="ignore").split("\r\n")
+                  req_line = lines[0] if lines else ""
+                  parts = req_line.split(" ")
+                  path = parts[1].split("?", 1)[0] if len(parts) >= 2 else "/"
+                  headers = {}
+                  for line in lines[1:]:
+                      if ":" in line:
+                          k, v = line.split(":", 1)
+                          headers[k.strip().lower()] = v.strip()
+
+                  if path.rstrip("/") == "/audio":
+                      writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                      await writer.drain()
+                      writer.close()
                       return
-                  return super().do_GET()
 
-              def new_websocket_client(self):
-                  if self.path.split("?", 1)[0] == "/audio":
-                      raise self.CClose(1000, "audio unavailable")
-                  return super().new_websocket_client()
+                  ws_key = headers.get("sec-websocket-key")
+                  if not ws_key:
+                      writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                      await writer.drain()
+                      writer.close()
+                      return
 
-          server = WebSocketProxy(
-              listen_host="127.0.0.1",
-              listen_port=6080,
-              target_host="127.0.0.1",
-              target_port=5900,
-              RequestHandlerClass=SyedWinProxyHandler,
-              run_once=False,
-          )
-          server.start_server()
+                  accept = base64.b64encode(hashlib.sha1((ws_key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+                  req_protos = [p.strip() for p in headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+                  proto_hdr = "Sec-WebSocket-Protocol: binary\r\n" if "binary" in req_protos else ""
+                  resp = (
+                      "HTTP/1.1 101 Switching Protocols\r\n"
+                      "Upgrade: websocket\r\n"
+                      "Connection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {accept}\r\n"
+                      f"{proto_hdr}\r\n"
+                  ).encode("ascii")
+                  writer.write(resp)
+                  await writer.drain()
+                  await bridge_vnc(reader, writer)
+              except Exception as exc:
+                  log_msg(f"handle_client error: {exc!r}")
+              finally:
+                  vnc_writers.discard(writer)
+                  try:
+                      writer.close()
+                  except Exception:
+                      pass
+
+          async def heartbeat_clients():
+              while True:
+                  await asyncio.sleep(20)
+                  for w in list(vnc_writers):
+                      try:
+                          if not w.is_closing() and w.transport.get_write_buffer_size() < 65536:
+                              w.write(b"\x89\x00")
+                      except Exception:
+                          vnc_writers.discard(w)
+
+          async def main():
+              server = await asyncio.start_server(
+                  handle_client,
+                  HOST,
+                  PORT,
+                  reuse_address=False,
+                  limit=4 * 1024 * 1024,
+              )
+              log_msg(f"Win WS bridge listening on {HOST}:{PORT} -> {VNC_HOST}:{VNC_PORT}")
+              asyncio.create_task(heartbeat_clients())
+              async with server:
+                  await server.serve_forever()
+
+          if __name__ == "__main__":
+              try:
+                  asyncio.run(main())
+              except Exception:
+                  log_msg("FATAL:\n" + traceback.format_exc())
+                  sys.exit(1)
           '@
           Set-Content -Path (Join-Path $workDir 'win-ws-bridge.py') -Value $bridgePy -Encoding UTF8
 
@@ -458,6 +648,37 @@ jobs:
             }
           } catch {}
 
+          $bridgeLog = Join-Path $workDir 'bridge.log'
+          Remove-Item $bridgeLog -Force -ErrorAction SilentlyContinue
+
+          # Verify TightVNC itself speaks RFB on 127.0.0.1:5900 before launching the WS bridge
+          $rfbBanner = ''
+          try {
+            $vncClient = New-Object System.Net.Sockets.TcpClient
+            $vncClient.ReceiveTimeout = 5000
+            $vncClient.SendTimeout = 5000
+            $vncClient.Connect('127.0.0.1', 5900)
+            $vncStream = $vncClient.GetStream()
+            $buf = New-Object byte[] 12
+            $read = 0
+            while ($read -lt 12) {
+              $n = $vncStream.Read($buf, $read, 12 - $read)
+              if ($n -le 0) { break }
+              $read += $n
+            }
+            $rfbBanner = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read).Trim()
+            $vncClient.Dispose()
+          } catch {
+            Write-Host "Direct TightVNC RFB check error: $($_.Exception.Message)"
+          }
+          if (-not $rfbBanner.StartsWith('RFB ')) {
+            Write-Host "TightVNC banner invalid ('$rfbBanner'), restarting tvnserver..."
+            Restart-Service -Name 'tvnserver' -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 3
+          } else {
+            Write-Host "TightVNC RFB banner OK: $rfbBanner"
+          }
+
           $pyExe = (Get-Command python -ErrorAction Stop).Source
           Stop-PidFile $bridgePidFile
           $bridgeCmd = '"' + $pyExe + '" "' + $bridgePy + '"'
@@ -466,28 +687,20 @@ jobs:
 
           $localBridgeOk = $false
           if (Wait-LocalPort -Port 6080 -Seconds 20) {
-            python $probePy '127.0.0.1'
-            if ($LASTEXITCODE -eq 0) {
-              $localBridgeOk = $true
-              Write-Host "Custom WebSocket bridge verified on 127.0.0.1:6080 (PID $bridgePid)"
+            for ($lp = 0; $lp -lt 3; $lp++) {
+              python $probePy '127.0.0.1'
+              if ($LASTEXITCODE -eq 0) {
+                $localBridgeOk = $true
+                break
+              }
+              Start-Sleep -Seconds 1
             }
           }
           if (-not $localBridgeOk) {
-            Write-Host 'Custom bridge did not pass local RFB probe, falling back to plain websockify...'
-            Stop-PidFile $bridgePidFile
-            Start-Sleep -Seconds 1
-            $fallbackCmd = '"' + $pyExe + '" -m websockify 127.0.0.1:6080 127.0.0.1:5900'
-            $bridgePid = Start-DetachedHidden -CommandLine $fallbackCmd
-            Set-Content -Path $bridgePidFile -Value $bridgePid -NoNewline -Encoding ASCII
-            if (-not (Wait-LocalPort -Port 6080 -Seconds 20)) {
-              throw 'Plain websockify fallback failed to listen on 127.0.0.1:6080.'
-            }
-            python $probePy '127.0.0.1'
-            if ($LASTEXITCODE -ne 0) {
-              throw 'Local WebSocket->TightVNC RFB handshake failed on 127.0.0.1:6080.'
-            }
-            Write-Host "Plain websockify verified on 127.0.0.1:6080 (PID $bridgePid)"
+            $bLogTail = Read-SharedText $bridgeLog
+            throw "Local WebSocket->TightVNC RFB handshake failed on 127.0.0.1:6080. Bridge log: $bLogTail"
           }
+          Write-Host "Pure-Python WebSocket bridge verified on 127.0.0.1:6080 (PID $bridgePid)"
 
           $verifiedHost = $null
           for ($attempt = 1; $attempt -le 3; $attempt++) {
