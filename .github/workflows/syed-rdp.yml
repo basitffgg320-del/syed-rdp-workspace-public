@@ -30,11 +30,94 @@ jobs:
           $workDir = 'C:\syed-rdp'
           New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
+          # Load Win32 helper for minimizing runner window, changing display mode, and applying wallpaper
+          if (-not ('SyedWin.Native' -as [type])) {
+            Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+
+          namespace SyedWin {
+            public static class Native {
+              [DllImport("user32.dll")]
+              public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
+
+              [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+              public struct DEVMODE {
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+                public string dmDeviceName;
+                public ushort dmSpecVersion;
+                public ushort dmDriverVersion;
+                public ushort dmSize;
+                public ushort dmDriverExtra;
+                public uint dmFields;
+                public int dmPositionX;
+                public int dmPositionY;
+                public uint dmDisplayOrientation;
+                public uint dmDisplayFixedOutput;
+                public short dmColor;
+                public short dmDuplex;
+                public short dmYResolution;
+                public short dmTTOption;
+                public short dmCollate;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+                public string dmFormName;
+                public ushort dmLogPixels;
+                public uint dmBitsPerPel;
+                public uint dmPelsWidth;
+                public uint dmPelsHeight;
+                public uint dmDisplayFlags;
+                public uint dmDisplayFrequency;
+                public uint dmICMMethod;
+                public uint dmICMIntent;
+                public uint dmMediaType;
+                public uint dmDitherType;
+                public uint dmReserved1;
+                public uint dmReserved2;
+                public uint dmPanningWidth;
+                public uint dmPanningHeight;
+              }
+
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
+
+              public static string SetBestWidescreen(int[] prefW, int[] prefH) {
+                for (int i = 0; i < prefW.Length; i++) {
+                  int tw = prefW[i];
+                  int th = prefH[i];
+                  DEVMODE dm = new DEVMODE();
+                  dm.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                  int idx = 0;
+                  while (EnumDisplaySettings(null, idx, ref dm)) {
+                    if (dm.dmPelsWidth == (uint)tw && dm.dmPelsHeight == (uint)th && dm.dmBitsPerPel >= 24) {
+                      dm.dmFields = 0x00080000u | 0x00100000u | 0x00040000u;
+                      int res = ChangeDisplaySettings(ref dm, 0x01 | 0x08);
+                      if (res == 0) {
+                        return tw + "x" + th;
+                      }
+                    }
+                    idx++;
+                  }
+                }
+                DEVMODE cur = new DEVMODE();
+                cur.dmSize = (ushort)Marshal.SizeOf(typeof(DEVMODE));
+                if (EnumDisplaySettings(null, -1, ref cur)) {
+                  return cur.dmPelsWidth + "x" + cur.dmPelsHeight;
+                }
+                return "1280x720";
+              }
+            }
+          }
+          '@
+          }
+
           function Minimize-RunnerWindow {
             try {
-              if (-not ('SyedWin.Native' -as [type])) {
-                Add-Type -Namespace SyedWin -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow); [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);'
-              }
               Get-Process | Where-Object {
                 $_.MainWindowHandle -ne [IntPtr]::Zero -and (
                   $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host' -or
@@ -48,7 +131,87 @@ jobs:
             }
           }
 
-          # Copy all 5 SYED RDP wallpapers & apply Black Default immediately
+          # Set crisp 16:9 widescreen resolution (matches SYED RDP 10h-30D preview & fullscreen)
+          $deskW = 1280
+          $deskH = 720
+          try {
+            $appliedMode = [SyedWin.Native]::SetBestWidescreen([int[]](1280, 1366, 1280, 1600, 1920, 1280), [int[]](720, 768, 768, 900, 1080, 800))
+            if ($appliedMode -match '^(\d+)x(\d+)$') {
+              $deskW = [int]$Matches[1]
+              $deskH = [int]$Matches[2]
+            }
+            Write-Host "Active Windows display resolution: $($deskW)x$($deskH)"
+          } catch {
+            try {
+              Set-DisplayResolution -Width 1280 -Height 720 -Force -ErrorAction Stop | Out-Null
+              Write-Host 'Display set to 1280x720 via Set-DisplayResolution'
+            } catch {
+              Write-Host 'Keeping default display resolution.'
+            }
+          }
+
+          # Fit all 5 portrait SYED wallpapers cleanly into crisp widescreen ($deskW x $deskH) canvases
+          # so the full SYED Desktop swirl + logo is 100% visible with color-matched glowing sides
+          Add-Type -AssemblyName System.Drawing
+          function Save-FittedWallpaper([string]$SrcPath, [string]$DstPath, [int]$TargetW, [int]$TargetH) {
+            $src = [System.Drawing.Image]::FromFile($SrcPath)
+            $bmp = New-Object System.Drawing.Bitmap($TargetW, $TargetH)
+            $blurTmp = New-Object System.Drawing.Bitmap(64, 36)
+            try {
+              $isPortrait = ($src.Height -gt $src.Width)
+              if ($isPortrait) {
+                $cropX = 0
+                $cropY = [int]($src.Height * 0.22)
+                $cropW = $src.Width
+                $cropH = [int]($src.Height * 0.64)
+                if (($cropY + $cropH) -gt $src.Height) { $cropH = $src.Height - $cropY }
+              } else {
+                $cropX = 0
+                $cropY = 0
+                $cropW = $src.Width
+                $cropH = $src.Height
+              }
+              $srcRect = New-Object System.Drawing.Rectangle($cropX, $cropY, $cropW, $cropH)
+
+              $bg = [System.Drawing.Graphics]::FromImage($blurTmp)
+              try {
+                $bg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $bg.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, 64, 36)), $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+              } finally {
+                $bg.Dispose()
+              }
+
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              try {
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                $g.DrawImage($blurTmp, (New-Object System.Drawing.Rectangle(0, 0, $TargetW, $TargetH)))
+                $shade = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(72, 0, 0, 0))
+                try { $g.FillRectangle($shade, 0, 0, $TargetW, $TargetH) } finally { $shade.Dispose() }
+
+                if ($isPortrait) {
+                  $scale = [Math]::Min($TargetW / [double]$cropW, $TargetH / [double]$cropH)
+                  $drawW = [int][Math]::Round($cropW * $scale)
+                  $drawH = [int][Math]::Round($cropH * $scale)
+                  $drawX = [int][Math]::Round(($TargetW - $drawW) / 2.0)
+                  $drawY = [int][Math]::Round(($TargetH - $drawH) / 2.0)
+                  $dstRect = New-Object System.Drawing.Rectangle($drawX, $drawY, $drawW, $drawH)
+                  $g.DrawImage($src, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+                } else {
+                  $g.DrawImage($src, (New-Object System.Drawing.Rectangle(0, 0, $TargetW, $TargetH)), $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+                }
+              } finally {
+                $g.Dispose()
+              }
+              $bmp.Save($DstPath, [System.Drawing.Imaging.ImageFormat]::Png)
+            } finally {
+              $blurTmp.Dispose()
+              $bmp.Dispose()
+              $src.Dispose()
+            }
+          }
+
           $wallDir = Join-Path $env:USERPROFILE 'Pictures\Wallpapers'
           New-Item -ItemType Directory -Path $wallDir -Force | Out-Null
           $wallMap = @(
@@ -63,7 +226,13 @@ jobs:
             $srcPath = Join-Path $env:GITHUB_WORKSPACE $item.Src
             if (Test-Path $srcPath) {
               $dstPath = Join-Path $wallDir $item.Dst
-              Copy-Item -Path $srcPath -Destination $dstPath -Force
+              try {
+                Save-FittedWallpaper -SrcPath $srcPath -DstPath $dstPath -TargetW $deskW -TargetH $deskH
+                Write-Host "Fitted wallpaper: $($item.Dst) ($($deskW)x$($deskH))"
+              } catch {
+                Copy-Item -Path $srcPath -Destination $dstPath -Force
+                Write-Host "Copied original wallpaper (fit fallback): $($item.Dst)"
+              }
               if (-not $defaultWall) {
                 $defaultWall = $dstPath
               }
@@ -73,22 +242,64 @@ jobs:
             try {
               $desktopKey = 'HKCU:\Control Panel\Desktop'
               Set-ItemProperty -Path $desktopKey -Name 'Wallpaper' -Value $defaultWall -Type String
-              Set-ItemProperty -Path $desktopKey -Name 'WallpaperStyle' -Value '10' -Type String
+              Set-ItemProperty -Path $desktopKey -Name 'WallPaper' -Value $defaultWall -Type String
+              Set-ItemProperty -Path $desktopKey -Name 'WallpaperStyle' -Value '2' -Type String
               Set-ItemProperty -Path $desktopKey -Name 'TileWallpaper' -Value '0' -Type String
-              if (-not ('SyedWin.Native' -as [type])) {
-                Add-Type -Namespace SyedWin -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow); [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);'
+
+              $expWallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers'
+              if (-not (Test-Path $expWallKey)) { New-Item -Path $expWallKey -Force | Out-Null }
+              Set-ItemProperty -Path $expWallKey -Name 'BackgroundType' -Value 0 -Type DWord
+
+              if (Test-Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop') {
+                Set-ItemProperty -Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop' -Name 'Wallpaper' -Value $defaultWall -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop' -Name 'WallpaperStyle' -Value '2' -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop' -Name 'TileWallpaper' -Value '0' -Type String -ErrorAction SilentlyContinue
               }
+
+              $themesDir = Join-Path $env:APPDATA 'Microsoft\Windows\Themes'
+              New-Item -ItemType Directory -Path $themesDir -Force | Out-Null
+              $cachedDir = Join-Path $themesDir 'CachedFiles'
+              if (Test-Path $cachedDir) { Remove-Item (Join-Path $cachedDir '*') -Force -Recurse -ErrorAction SilentlyContinue }
+              $transPath = Join-Path $themesDir 'TranscodedWallpaper'
+              $wImg = [System.Drawing.Image]::FromFile($defaultWall)
+              try {
+                $wImg.Save($transPath, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+              } finally {
+                $wImg.Dispose()
+              }
+
               [SyedWin.Native]::SystemParametersInfo(20, 0, $defaultWall, 3) | Out-Null
               Start-Process -FilePath 'rundll32.exe' -ArgumentList 'user32.dll,UpdatePerUserSystemParameters','1','True' -NoNewWindow -Wait -ErrorAction SilentlyContinue
+
+              # Trigger wallpaper refresh inside the live interactive desktop session too
+              try {
+                $applyWallPs1 = Join-Path $workDir 'apply-wall.ps1'
+                $escapedWall = $defaultWall.Replace("'", "''")
+                $applyScript = @"
+          Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class SW { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int SystemParametersInfo(int a, int b, string c, int d); }'
+          [SW]::SystemParametersInfo(20, 0, '$escapedWall', 3) | Out-Null
+          "@
+                Set-Content -Path $applyWallPs1 -Value $applyScript -Encoding UTF8
+                $taskName = 'SyedApplyWallpaper'
+                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+                $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $applyWallPs1 + '"')
+                $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+                Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+                Start-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+                Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+              } catch {
+                Write-Host 'Interactive wallpaper refresh skipped.'
+              }
               Write-Host "Applied SYED default wallpaper: $defaultWall"
             } catch {
-              Write-Host 'Warning: could not apply desktop wallpaper immediately.'
+              Write-Host "Warning: could not apply desktop wallpaper immediately: $($_.Exception.Message)"
             }
             try {
               $wsh = New-Object -ComObject WScript.Shell
               $lnk = $wsh.CreateShortcut((Join-Path $env:USERPROFILE 'Desktop\SYED Wallpapers.lnk'))
               $lnk.TargetPath = $wallDir
-              $lnk.Description = 'Switch between all 5 SYED RDP wallpapers (right-click -> Set as desktop background)'
+              $lnk.Description = 'Switch between all 5 SYED RDP widescreen wallpapers (right-click -> Set as desktop background)'
               $lnk.Save()
             } catch {
               Write-Host 'Skip wallpaper shortcut.'
@@ -147,12 +358,12 @@ jobs:
           Set-ItemProperty -Path $regPath -Name 'NeverShared' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'DisconnectClients' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'RemoveWallpaper' -Value 0 -Type DWord
-
-          try {
-            Set-DisplayResolution -Width 1280 -Height 720 -Force -ErrorAction Stop | Out-Null
-            Write-Host 'Display set to 1280x720'
-          } catch {
-            Write-Host 'Keeping default display resolution.'
+          Set-ItemProperty -Path $regPath -Name 'RemovePattern' -Value 0 -Type DWord
+          Set-ItemProperty -Path $regPath -Name 'RemoveAero' -Value 0 -Type DWord
+          $wowReg = 'HKLM:\SOFTWARE\WOW6432Node\TightVNC\Server'
+          if (Test-Path $wowReg) {
+            Set-ItemProperty -Path $wowReg -Name 'RemoveWallpaper' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $wowReg -Name 'RemovePattern' -Value 0 -Type DWord -ErrorAction SilentlyContinue
           }
 
           Start-Service -Name 'tvnserver'
