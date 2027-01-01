@@ -313,23 +313,23 @@ jobs:
             try {
               Get-Process | Where-Object {
                 $_.MainWindowHandle -ne [IntPtr]::Zero -and (
-                  $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host' -or
+                  $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host|Windows Cloud Desktop|ProgramData' -or
                   $_.ProcessName -in @('WindowsTerminal', 'OpenConsole')
                 )
               } | ForEach-Object {
-                [SyedWin.Native]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null
+                [SyedWin.Native]::ShowWindowAsync($_.MainWindowHandle, 0) | Out-Null
               }
             } catch {
-              Write-Host 'Skip minimizing runner window.'
+              Write-Host 'Skip hiding runner window.'
             }
           }
 
-          # Set TRUE upright portrait resolution (720x1280) so Windows 6h fills a vertical phone
-          # screen top-to-bottom exactly like SYED RDP 10h-30D!
+          # Set EXACT edge-to-edge upright portrait resolution (720x1104) matching the phone viewer
+          # ratio (0px left/right/top/bottom black bars, 16px-aligned for fast TightVNC JPEG blocks!)
           $deskW = 720
-          $deskH = 1280
-          $prefPW = [int[]](720, 680, 768, 1080, 720)
-          $prefPH = [int[]](1280, 1280, 1024, 1920, 1440)
+          $deskH = 1104
+          $prefPW = [int[]](720, 768, 720, 680, 1080)
+          $prefPH = [int[]](1104, 1200, 1280, 1280, 1920)
           $isPortraitMode = $false
 
           Write-Host "Displays before setup: $([SyedWin.Native]::ListDisplays())"
@@ -350,7 +350,7 @@ jobs:
           }
 
           if (-not $isPortraitMode) {
-            Write-Host 'Tier 2: Installing Virtual Display Driver (IddCx, zero reboot) for 720x1280 portrait...'
+            Write-Host 'Tier 2: Installing Virtual Display Driver (IddCx, zero reboot) for 720x1104 portrait...'
             try {
               $vddDir = 'C:\VirtualDisplayDriver'
               $vddTmp = Join-Path $workDir 'vdd-setup'
@@ -369,17 +369,17 @@ jobs:
             <resolutions>
               <resolution>
                 <width>720</width>
-                <height>1280</height>
-                <refresh_rate>60</refresh_rate>
-              </resolution>
-              <resolution>
-                <width>680</width>
-                <height>1280</height>
+                <height>1104</height>
                 <refresh_rate>60</refresh_rate>
               </resolution>
               <resolution>
                 <width>768</width>
-                <height>1024</height>
+                <height>1200</height>
+                <refresh_rate>60</refresh_rate>
+              </resolution>
+              <resolution>
+                <width>720</width>
+                <height>1280</height>
                 <refresh_rate>60</refresh_rate>
               </resolution>
               <resolution>
@@ -642,7 +642,9 @@ jobs:
           }
 
           $wallDir = Join-Path $env:USERPROFILE 'Pictures\Wallpapers'
+          $sysWallDir = 'C:\Windows\Web\Wallpaper\SYED'
           New-Item -ItemType Directory -Path $wallDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $sysWallDir -Force -ErrorAction SilentlyContinue | Out-Null
           $wallMap = @(
             @{ Src = 'wallpaper-black.png';  Dst = 'SYED-Black-Default.png' },
             @{ Src = 'wallpaper.png';        Dst = 'SYED-Red.png' },
@@ -651,6 +653,7 @@ jobs:
             @{ Src = 'wallpaper-green.png';  Dst = 'SYED-Green.png' }
           )
           $defaultWall = $null
+          $savedWallPaths = @()
           foreach ($item in $wallMap) {
             $srcPath = Join-Path $env:GITHUB_WORKSPACE $item.Src
             if (Test-Path $srcPath) {
@@ -662,6 +665,9 @@ jobs:
                 Copy-Item -Path $srcPath -Destination $dstPath -Force
                 Write-Host "Copied original wallpaper (fit fallback): $($item.Dst)"
               }
+              # Also mirror into Windows Personalization built-in wallpaper folder
+              Copy-Item -Path $dstPath -Destination (Join-Path $sysWallDir $item.Dst) -Force -ErrorAction SilentlyContinue
+              $savedWallPaths += $dstPath
               if (-not $defaultWall) {
                 $defaultWall = $dstPath
               }
@@ -678,6 +684,10 @@ jobs:
               $expWallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers'
               if (-not (Test-Path $expWallKey)) { New-Item -Path $expWallKey -Force | Out-Null }
               Set-ItemProperty -Path $expWallKey -Name 'BackgroundType' -Value 0 -Type DWord
+              # Register ALL 5 SYED wallpapers inside Settings -> Personalization -> Background -> Recent images
+              for ($wi = 0; $wi -lt [Math]::Min(5, $savedWallPaths.Count); $wi++) {
+                Set-ItemProperty -Path $expWallKey -Name "BackgroundHistoryPath$wi" -Value $savedWallPaths[$wi] -Type String -ErrorAction SilentlyContinue
+              }
 
               if (Test-Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop') {
                 Set-ItemProperty -Path 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop' -Name 'Wallpaper' -Value $defaultWall -Type String -ErrorAction SilentlyContinue
@@ -743,15 +753,9 @@ jobs:
             } catch {
               Write-Host "Warning: could not apply desktop wallpaper immediately: $($_.Exception.Message)"
             }
-            try {
-              $wsh = New-Object -ComObject WScript.Shell
-              $lnk = $wsh.CreateShortcut((Join-Path $env:USERPROFILE 'Desktop\SYED Wallpapers.lnk'))
-              $lnk.TargetPath = $wallDir
-              $lnk.Description = 'Switch between all 5 SYED RDP widescreen wallpapers (right-click -> Set as desktop background)'
-              $lnk.Save()
-            } catch {
-              Write-Host 'Skip wallpaper shortcut.'
-            }
+            # Keep Desktop clean - do NOT create SYED Wallpapers shortcut on Desktop
+            $oldWallLnk = Join-Path $env:USERPROFILE 'Desktop\SYED Wallpapers.lnk'
+            if (Test-Path $oldWallLnk) { Remove-Item $oldWallLnk -Force -ErrorAction SilentlyContinue }
           }
 
           # Generate secure random 8-character alphanumeric VNC secret (masked in GitHub logs)
@@ -808,12 +812,12 @@ jobs:
           Set-ItemProperty -Path $regPath -Name 'RemoveWallpaper' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'RemovePattern' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'RemoveAero' -Value 0 -Type DWord
-          # Ultra-low-latency TightVNC capture tuning (fixes 1-3s cursor lag on MttVDD virtual display!)
-          Set-ItemProperty -Path $regPath -Name 'PollingInterval' -Value 25 -Type DWord
+          # Ultra-low-latency TightVNC capture tuning (smooth ~60fps polling, zero lag/glitch on MttVDD!)
+          Set-ItemProperty -Path $regPath -Name 'PollingInterval' -Value 15 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'UseMirrorDriver' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'UseD3D' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'GrabTransparentWindows' -Value 0 -Type DWord
-          Set-ItemProperty -Path $regPath -Name 'VideoRecognitionInterval' -Value 500 -Type DWord
+          Set-ItemProperty -Path $regPath -Name 'VideoRecognitionInterval' -Value 250 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'LocalInputPriority' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'BlockLocalInput' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'BlockRemoteInput' -Value 0 -Type DWord
@@ -822,11 +826,11 @@ jobs:
           if (Test-Path $wowReg) {
             Set-ItemProperty -Path $wowReg -Name 'RemoveWallpaper' -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'RemovePattern' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $wowReg -Name 'PollingInterval' -Value 25 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $wowReg -Name 'PollingInterval' -Value 15 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'UseMirrorDriver' -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'UseD3D' -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'GrabTransparentWindows' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $wowReg -Name 'VideoRecognitionInterval' -Value 500 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $wowReg -Name 'VideoRecognitionInterval' -Value 250 -Type DWord -ErrorAction SilentlyContinue
           }
 
           Start-Service -Name 'tvnserver'
@@ -945,7 +949,7 @@ jobs:
               async def tcp_to_ws():
                   try:
                       while True:
-                          chunk = await vnc_reader.read(65536)
+                          chunk = await vnc_reader.read(32768)
                           if not chunk:
                               break
                           if ws_writer.is_closing():
@@ -1310,18 +1314,18 @@ jobs:
             }
           }
 
-          # Minimize GitHub Actions runner console so user never sees or accidentally closes it
+          # Completely hide GitHub Actions runner console (SW_HIDE=0) from desktop & taskbar so user never accidentally closes it
           try {
             if (-not ('SyedWin.Native' -as [type])) {
               Add-Type -Namespace SyedWin -Name Native -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow);'
             }
             Get-Process | Where-Object {
               $_.MainWindowHandle -ne [IntPtr]::Zero -and (
-                $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host' -or
+                $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host|Windows Cloud Desktop|ProgramData' -or
                 $_.ProcessName -in @('WindowsTerminal', 'OpenConsole')
               )
             } | ForEach-Object {
-              [SyedWin.Native]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null
+              [SyedWin.Native]::ShowWindowAsync($_.MainWindowHandle, 0) | Out-Null
             }
           } catch {}
 
@@ -1478,18 +1482,18 @@ jobs:
             return $null
           }
 
-          # Re-minimize GitHub Actions runner console & close harmless startup paging-file popup
+          # Completely hide GitHub Actions runner console (SW_HIDE=0) from desktop & taskbar & close startup paging-file popup
           try {
             if (-not ('SyedWin.Dlg' -as [type])) {
               Add-Type -Namespace SyedWin -Name Dlg -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr hWnd, int nCmdShow); [System.Runtime.InteropServices.DllImport("user32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode)] public static extern System.IntPtr FindWindow(string lpClassName, string lpWindowName); [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.IntPtr wParam, System.IntPtr lParam);'
             }
             Get-Process | Where-Object {
               $_.MainWindowHandle -ne [IntPtr]::Zero -and (
-                $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host' -or
+                $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host|Windows Cloud Desktop|ProgramData' -or
                 $_.ProcessName -in @('WindowsTerminal', 'OpenConsole')
               )
             } | ForEach-Object {
-              [SyedWin.Dlg]::ShowWindowAsync($_.MainWindowHandle, 6) | Out-Null
+              [SyedWin.Dlg]::ShowWindowAsync($_.MainWindowHandle, 0) | Out-Null
             }
             $spHwnd = [SyedWin.Dlg]::FindWindow('#32770', 'System Properties')
             if ($spHwnd -ne [IntPtr]::Zero) {
@@ -1503,6 +1507,18 @@ jobs:
 
           while ((Get-Date) -lt $endAt) {
             Start-Sleep -Seconds 25
+            try {
+              Get-Process | Where-Object {
+                $_.MainWindowHandle -ne [IntPtr]::Zero -and
+                $_.MainWindowTitle -match 'GitHub|hosted-compute|Runner|Host|Windows Cloud Desktop|ProgramData'
+              } | ForEach-Object {
+                [SyedWin.Dlg]::ShowWindowAsync($_.MainWindowHandle, 0) | Out-Null
+              }
+              $spHwnd = [SyedWin.Dlg]::FindWindow('#32770', 'System Properties')
+              if ($spHwnd -ne [IntPtr]::Zero) {
+                [SyedWin.Dlg]::PostMessage($spHwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+              }
+            } catch {}
 
             $svc = Get-Service -Name 'tvnserver' -ErrorAction SilentlyContinue
             if ($svc -and $svc.Status -ne 'Running') {
