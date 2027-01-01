@@ -210,42 +210,164 @@ jobs:
           Set-Content -Path (Join-Path $workDir 'win-ws-bridge.py') -Value $bridgePy -Encoding UTF8
 
           $probePy = @'
-          import base64, os, socket, ssl, sys
+          import base64, json, os, socket, ssl, struct, sys, time, urllib.parse, urllib.request
 
           host = sys.argv[1].strip()
-          ctx = ssl.create_default_context()
-          try:
-              with socket.create_connection((host, 443), timeout=5) as raw:
-                  with ctx.wrap_socket(raw, server_hostname=host) as sock:
-                      sock.settimeout(5)
-                      key = base64.b64encode(os.urandom(16)).decode("ascii")
-                      req = (
-                          f"GET / HTTP/1.1\r\n"
-                          f"Host: {host}\r\n"
-                          f"Upgrade: websocket\r\n"
-                          f"Connection: Upgrade\r\n"
-                          f"Sec-WebSocket-Key: {key}\r\n"
-                          f"Sec-WebSocket-Version: 13\r\n\r\n"
-                      ).encode("ascii")
-                      sock.sendall(req)
-                      buf = b""
-                      while b"\r\n\r\n" not in buf and len(buf) < 8192:
-                          chunk = sock.recv(4096)
-                          if not chunk:
-                              break
-                          buf += chunk
-                      head, _, rest = buf.partition(b"\r\n\r\n")
-                      if b" 101 " not in head.split(b"\r\n", 1)[0]:
-                          sys.exit(2 if b" 530 " in head.split(b"\r\n", 1)[0] else 1)
-                      if b"RFB " in rest:
-                          sys.exit(0)
-                      sock.settimeout(4)
-                      more = sock.recv(1024)
-                      if b"RFB " in (rest + more):
-                          sys.exit(0)
-          except Exception:
-              pass
-          sys.exit(1)
+          is_local = host in ("127.0.0.1", "localhost")
+
+          def resolve_ipv4_candidates(hostname):
+              if is_local:
+                  return ["127.0.0.1"]
+              ips = []
+              seen = set()
+              is_cf_quick = hostname.lower().endswith(".trycloudflare.com")
+              lookup_name = "trycloudflare.com" if is_cf_quick else hostname
+              qname = urllib.parse.quote(lookup_name)
+              for doh_url in (
+                  f"https://1.1.1.1/dns-query?name={qname}&type=A",
+                  f"https://dns.google/resolve?name={qname}&type=A",
+              ):
+                  try:
+                      req = urllib.request.Request(
+                          doh_url,
+                          headers={"Accept": "application/dns-json", "User-Agent": "syed-rdp-probe/1.0"},
+                      )
+                      with urllib.request.urlopen(req, timeout=2.5) as resp:
+                          data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                      for ans in data.get("Answer") or []:
+                          if ans.get("type") == 1:
+                              ip = str(ans.get("data") or "").strip()
+                              if ip and ip not in seen:
+                                  seen.add(ip)
+                                  ips.append(ip)
+                      if ips:
+                          return ips
+                  except Exception:
+                      pass
+              try:
+                  for info in socket.getaddrinfo(lookup_name, 443, socket.AF_INET, socket.SOCK_STREAM):
+                      ip = info[4][0]
+                      if ip and ip not in seen:
+                          seen.add(ip)
+                          ips.append(ip)
+              except Exception:
+                  pass
+              if is_cf_quick and not ips:
+                  return ["104.16.230.132", "104.16.231.132"]
+              return ips
+
+          def read_exact(sock, buf, n):
+              while len(buf) < n:
+                  chunk = sock.recv(max(n - len(buf), 1024))
+                  if not chunk:
+                      raise RuntimeError("EOF")
+                  buf.extend(chunk)
+              out = bytes(buf[:n])
+              del buf[:n]
+              return out
+
+          def ws_read_frame(sock, buf):
+              b1, b2 = read_exact(sock, buf, 2)
+              length = b2 & 0x7F
+              if length == 126:
+                  length = struct.unpack("!H", read_exact(sock, buf, 2))[0]
+              elif length == 127:
+                  length = struct.unpack("!Q", read_exact(sock, buf, 8))[0]
+              payload = read_exact(sock, buf, length)
+              return (b1 & 0x0F), payload
+
+          def ws_send_masked(sock, opcode, data):
+              mask = os.urandom(4)
+              n = len(data)
+              if n < 126:
+                  hdr = bytes([0x80 | opcode, 0x80 | n])
+              else:
+                  hdr = struct.pack("!BBH", 0x80 | opcode, 0xFE, n)
+              masked = bytes(data[i] ^ mask[i % 4] for i in range(n))
+              sock.sendall(hdr + mask + masked)
+
+          def probe_ip(ip, port):
+              raw = socket.create_connection((ip, port), timeout=4.0)
+              if is_local:
+                  sock = raw
+              else:
+                  ctx = ssl.create_default_context()
+                  sock = ctx.wrap_socket(raw, server_hostname=host)
+              try:
+                  sock.settimeout(4.0)
+                  key = base64.b64encode(os.urandom(16)).decode("ascii")
+                  host_hdr = f"{host}:{port}" if is_local else host
+                  req = (
+                      "GET / HTTP/1.1\r\n"
+                      f"Host: {host_hdr}\r\n"
+                      "Upgrade: websocket\r\n"
+                      "Connection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\n"
+                      "Sec-WebSocket-Version: 13\r\n"
+                      "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n"
+                  ).encode("ascii")
+                  sock.sendall(req)
+                  buf = bytearray()
+                  while b"\r\n\r\n" not in buf:
+                      c = sock.recv(1024)
+                      if not c:
+                          raise RuntimeError("No HTTP response")
+                      buf.extend(c)
+                  sep = buf.index(b"\r\n\r\n")
+                  headers = bytes(buf[:sep])
+                  del buf[:sep + 4]
+                  status_line = headers.split(b"\r\n", 1)[0]
+                  if b"101 " not in status_line:
+                      raise RuntimeError(f"Upgrade failed: {status_line!r}")
+                  banner = b""
+                  while len(banner) < 12:
+                      op, payload = ws_read_frame(sock, buf)
+                      if op == 0x9:
+                          ws_send_masked(sock, 0xA, payload)
+                          continue
+                      if op == 0x8:
+                          raise RuntimeError("Closed before RFB banner")
+                      banner += payload
+                  if not banner.startswith(b"RFB "):
+                      raise RuntimeError(f"Bad RFB banner: {banner!r}")
+                  ws_send_masked(sock, 0x2, b"RFB 003.008\n")
+                  sec = b""
+                  while len(sec) < 2:
+                      op, payload = ws_read_frame(sock, buf)
+                      if op == 0x9:
+                          ws_send_masked(sock, 0xA, payload)
+                          continue
+                      if op == 0x8:
+                          raise RuntimeError("Closed before security types")
+                      sec += payload
+                  if sec[0] < 1:
+                      raise RuntimeError(f"Empty RFB security types: {sec!r}")
+              finally:
+                  try:
+                      sock.close()
+                  except Exception:
+                      pass
+
+          port = 6080 if is_local else 443
+          ips = resolve_ipv4_candidates(host)
+          if not ips:
+              print(f"WSS probe failed for {host}: DNS unresolved via DoH and system resolver", file=sys.stderr)
+              sys.exit(1)
+
+          deadline = time.monotonic() + 8.0
+          last_exc = None
+          for ip in ips[:2]:
+              if time.monotonic() >= deadline:
+                  break
+              try:
+                  probe_ip(ip, port)
+                  sys.exit(0)
+              except Exception as exc:
+                  last_exc = exc
+
+          msg = str(last_exc)
+          print(f"WSS probe failed for {host}: {msg}", file=sys.stderr)
+          sys.exit(2 if ("HTTP/1.1 530" in msg) else 1)
           '@
           Set-Content -Path (Join-Path $workDir 'probe_wss_rfb.py') -Value $probePy -Encoding UTF8
 
@@ -342,10 +464,30 @@ jobs:
           $bridgePid = Start-DetachedHidden -CommandLine $bridgeCmd
           Set-Content -Path $bridgePidFile -Value $bridgePid -NoNewline -Encoding ASCII
 
-          if (-not (Wait-LocalPort -Port 6080 -Seconds 25)) {
-            throw 'Windows VNC WebSocket bridge failed to listen on 127.0.0.1:6080.'
+          $localBridgeOk = $false
+          if (Wait-LocalPort -Port 6080 -Seconds 20) {
+            python $probePy '127.0.0.1'
+            if ($LASTEXITCODE -eq 0) {
+              $localBridgeOk = $true
+              Write-Host "Custom WebSocket bridge verified on 127.0.0.1:6080 (PID $bridgePid)"
+            }
           }
-          Write-Host "WebSocket bridge active on 127.0.0.1:6080 (PID $bridgePid)"
+          if (-not $localBridgeOk) {
+            Write-Host 'Custom bridge did not pass local RFB probe, falling back to plain websockify...'
+            Stop-PidFile $bridgePidFile
+            Start-Sleep -Seconds 1
+            $fallbackCmd = '"' + $pyExe + '" -m websockify 127.0.0.1:6080 127.0.0.1:5900'
+            $bridgePid = Start-DetachedHidden -CommandLine $fallbackCmd
+            Set-Content -Path $bridgePidFile -Value $bridgePid -NoNewline -Encoding ASCII
+            if (-not (Wait-LocalPort -Port 6080 -Seconds 20)) {
+              throw 'Plain websockify fallback failed to listen on 127.0.0.1:6080.'
+            }
+            python $probePy '127.0.0.1'
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Local WebSocket->TightVNC RFB handshake failed on 127.0.0.1:6080.'
+            }
+            Write-Host "Plain websockify verified on 127.0.0.1:6080 (PID $bridgePid)"
+          }
 
           $verifiedHost = $null
           for ($attempt = 1; $attempt -le 3; $attempt++) {
@@ -371,7 +513,8 @@ jobs:
             }
 
             if ($candidate) {
-              for ($p = 0; $p -lt 8; $p++) {
+              Write-Host "Attempt $attempt checking tunnel via DoH: $candidate"
+              for ($p = 0; $p -lt 10; $p++) {
                 python $probePy $candidate
                 if ($LASTEXITCODE -eq 0) {
                   $verifiedHost = $candidate
