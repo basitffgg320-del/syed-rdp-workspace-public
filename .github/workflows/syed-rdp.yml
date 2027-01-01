@@ -1,4 +1,4 @@
-name: SYED RDP Live Desktop (Windows 6H)
+name: SYED RDP Live Desktop (Windows 10H)
 
 on:
   workflow_dispatch:
@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cloud-desktop:
-    name: Windows Cloud Desktop (Loop ${{ matrix.loop }}/1)
+    name: Windows Cloud Desktop (Loop ${{ matrix.loop }}/2)
     runs-on: windows-latest
-    timeout-minutes: 360
+    timeout-minutes: 340
     strategy:
       max-parallel: 1
       fail-fast: false
       matrix:
-        loop: [1]
+        loop: [1, 2]
 
     steps:
       - name: Checkout Workspace Assets
@@ -391,7 +391,7 @@ jobs:
             <options>
               <CustomEdid>false</CustomEdid>
               <PreventSpoof>true</PreventSpoof>
-              <HardwareCursor>true</HardwareCursor>
+              <HardwareCursor>false</HardwareCursor>
               <logging>true</logging>
               <debuglogging>false</debuglogging>
             </options>
@@ -726,12 +726,30 @@ jobs:
               if (-not (Test-Path $veKey)) { New-Item -Path $veKey -Force | Out-Null }
               Set-ItemProperty -Path $veKey -Name 'VisualFXSetting' -Value 2 -Type DWord -ErrorAction SilentlyContinue
               Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' -Name 'Win32PrioritySeparation' -Value 38 -Type DWord -ErrorAction SilentlyContinue
+              # Permanently show native Windows 'This PC' icon on the Desktop (6h Windows only)
+              foreach ($deskIconKey in @(
+                'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel',
+                'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu',
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'
+              )) {
+                if (-not (Test-Path $deskIconKey)) { New-Item -Path $deskIconKey -Force -ErrorAction SilentlyContinue | Out-Null }
+                Set-ItemProperty -Path $deskIconKey -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -Value 0 -Type DWord -ErrorAction SilentlyContinue
+              }
+              # Linear 1:1 mouse tracking (no acceleration lag, no ghost trails)
+              $mouseKey = 'HKCU:\Control Panel\Mouse'
+              if (Test-Path $mouseKey) {
+                Set-ItemProperty -Path $mouseKey -Name 'MouseSpeed' -Value '0' -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $mouseKey -Name 'MouseThreshold1' -Value '0' -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $mouseKey -Name 'MouseThreshold2' -Value '0' -Type String -ErrorAction SilentlyContinue
+                Set-ItemProperty -Path $mouseKey -Name 'MouseTrails' -Value '0' -Type String -ErrorAction SilentlyContinue
+              }
               $wmKey = 'HKCU:\Control Panel\Desktop\WindowMetrics'
               if (Test-Path $wmKey) {
                 Set-ItemProperty -Path $wmKey -Name 'MinAnimate' -Value '0' -Type String -ErrorAction SilentlyContinue
               }
 
               [SyedWin.Native]::SystemParametersInfo(20, 0, $defaultWall, 3) | Out-Null
+              Start-Process -FilePath 'ie4uinit.exe' -ArgumentList '-show' -NoNewWindow -ErrorAction SilentlyContinue
               Start-Process -FilePath 'rundll32.exe' -ArgumentList 'user32.dll,UpdatePerUserSystemParameters','1','True' -NoNewWindow -Wait -ErrorAction SilentlyContinue
 
               # Trigger wallpaper refresh inside the live interactive desktop session too
@@ -817,12 +835,12 @@ jobs:
           Set-ItemProperty -Path $regPath -Name 'RemoveWallpaper' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'RemovePattern' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'RemoveAero' -Value 0 -Type DWord
-          # Maximum-speed TightVNC capture tuning (10ms polling = ~100Hz, zero lag on MttVDD!)
-          Set-ItemProperty -Path $regPath -Name 'PollingInterval' -Value 10 -Type DWord
+          # Balanced low-latency TightVNC capture tuning (33ms = smooth ~30fps with ZERO CPU starvation!)
+          Set-ItemProperty -Path $regPath -Name 'PollingInterval' -Value 33 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'UseMirrorDriver' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'UseD3D' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'GrabTransparentWindows' -Value 0 -Type DWord
-          Set-ItemProperty -Path $regPath -Name 'VideoRecognitionInterval' -Value 100 -Type DWord
+          Set-ItemProperty -Path $regPath -Name 'VideoRecognitionInterval' -Value 250 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'LocalInputPriority' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'BlockLocalInput' -Value 0 -Type DWord
           Set-ItemProperty -Path $regPath -Name 'BlockRemoteInput' -Value 0 -Type DWord
@@ -831,11 +849,11 @@ jobs:
           if (Test-Path $wowReg) {
             Set-ItemProperty -Path $wowReg -Name 'RemoveWallpaper' -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'RemovePattern' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $wowReg -Name 'PollingInterval' -Value 10 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $wowReg -Name 'PollingInterval' -Value 33 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'UseMirrorDriver' -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'UseD3D' -Value 0 -Type DWord -ErrorAction SilentlyContinue
             Set-ItemProperty -Path $wowReg -Name 'GrabTransparentWindows' -Value 0 -Type DWord -ErrorAction SilentlyContinue
-            Set-ItemProperty -Path $wowReg -Name 'VideoRecognitionInterval' -Value 100 -Type DWord -ErrorAction SilentlyContinue
+            Set-ItemProperty -Path $wowReg -Name 'VideoRecognitionInterval' -Value 250 -Type DWord -ErrorAction SilentlyContinue
           }
 
           Start-Service -Name 'tvnserver'
@@ -1438,15 +1456,16 @@ jobs:
           $payload = [ordered]@{
             viewerHost        = $verifiedHost
             vncSecret         = $vncSecret
-            duration          = '6 Hours'
-            loop              = 1
-            totalLoops        = 1
-            loopDurationHours = 6
+            duration          = '10 Hours'
+            os                = 'windows'
+            loop              = ${{ matrix.loop }}
+            totalLoops        = 2
+            loopDurationHours = 5
             created           = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC')
           }
           $jsonPath = Join-Path $env:GITHUB_WORKSPACE 'connection-details.json'
           $payload | ConvertTo-Json -Compress | Set-Content -Path $jsonPath -Encoding UTF8
-          Write-Host "Live Windows 6-hour desktop stream is ready: $verifiedHost"
+          Write-Host "Live Windows 10 Hours desktop stream is ready (Loop ${{ matrix.loop }}/2): $verifiedHost"
 
       - name: Publish Live Viewer Session
         if: steps.desktop.outcome == 'success'
@@ -1456,7 +1475,7 @@ jobs:
           path: connection-details.json
           retention-days: 1
 
-      - name: Keep Live Desktop Active (6-Hour Single Loop)
+      - name: Keep Live Desktop Active (5-Hour Loop, 10 Hours Total)
         if: steps.desktop.outcome == 'success'
         continue-on-error: true
         shell: pwsh
@@ -1523,9 +1542,9 @@ jobs:
             Close-StartupPopups
           } catch {}
 
-          $endAt = (Get-Date).AddSeconds(21000)
+          $endAt = (Get-Date).AddSeconds(18000)
           $lastBeat = (Get-Date).AddMinutes(-10)
-          Write-Host 'Starting Windows 6-hour live session loop...'
+          Write-Host "Starting Windows Loop ${{ matrix.loop }}/2 (5 hours active)..."
 
           while ((Get-Date) -lt $endAt) {
             Start-Sleep -Seconds 15
@@ -1568,7 +1587,7 @@ jobs:
             if (((Get-Date) - $lastBeat).TotalSeconds -ge 300) {
               $lastBeat = Get-Date
               $minsLeft = [Math]::Max(0, [Math]::Round(($endAt - (Get-Date)).TotalMinutes))
-              Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Windows Loop 1/1 alive - ~$minsLeft min remaining"
+              Write-Host "[$(Get-Date -Format 'HH:mm:ss')] Windows Loop ${{ matrix.loop }}/2 alive - ~$minsLeft min remaining"
             }
           }
 
@@ -1576,4 +1595,4 @@ jobs:
           if ($cPid) { Stop-Process -Id $cPid -Force -ErrorAction SilentlyContinue }
           $bPid = Read-PidFile $bridgePidFile
           if ($bPid) { Stop-Process -Id $bPid -Force -ErrorAction SilentlyContinue }
-          Write-Host 'Windows Loop 1/1 (6 hours) ended cleanly.'
+          Write-Host "Windows Loop ${{ matrix.loop }}/2 (5 hours) ended cleanly."
